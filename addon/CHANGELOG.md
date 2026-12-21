@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- Accept messages with photos in them
+
 ## 0.2.0
 
 - Photos, styled answers, and web search and fetch
