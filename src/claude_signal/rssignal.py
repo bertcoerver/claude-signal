@@ -1,0 +1,42 @@
+"""Talking back through rssignal: ``/api/send`` and ``/api/typing``."""
+
+from __future__ import annotations
+
+import json
+import logging
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+log = logging.getLogger(__name__)
+
+TIMEOUT = 60
+
+
+class SendFailed(Exception):
+    pass
+
+
+class Rssignal:
+    def __init__(self, url: str, token: str = ""):
+        self.url = url.rstrip("/")
+        self.token = token
+
+    def _post(self, path: str, body: dict, timeout: float = TIMEOUT) -> dict:
+        headers = {"Content-Type": "application/json"}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        req = Request(self.url + path, data=json.dumps(body).encode(), headers=headers, method="POST")
+        try:
+            with urlopen(req, timeout=timeout) as answer:
+                return json.loads(answer.read() or b"{}")
+        except HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace")[:300]
+            raise SendFailed(f"{path}: {exc.code} {detail}") from exc
+        except (URLError, OSError, ValueError) as exc:
+            raise SendFailed(f"{path}: {exc}") from exc
+
+    def send(self, to: str, message: str) -> None:
+        self._post("/api/send", {"to": to, "message": message})
+
+    def typing(self, to: str, stop: bool = False) -> None:
+        self._post("/api/typing", {"to": to, "stop": stop}, timeout=15)

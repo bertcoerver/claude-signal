@@ -1,0 +1,63 @@
+# Home Assistant add-on manifest.
+#
+# Installed from this repository (see repository.yaml at the root), and pulled
+# as a ready-made image: `image:` below tells Supervisor so. {arch} becomes
+# aarch64 or amd64.
+#
+# `version` is not edited by hand. The "Release add-on" workflow bumps it after
+# both images are pushed, since Supervisor offers an update the moment it sees
+# a new version here.
+name: Claude in Signal
+version: "0.0.0"
+slug: claude_signal
+image: ghcr.io/bertcoerver/{arch}-claude-signal
+description: Talk with Claude in a Signal group, through rssignal
+url: https://github.com/bertcoerver/claude-signal
+
+arch:
+  - aarch64
+  - amd64
+
+# The base image brings its own s6-overlay.
+init: false
+startup: application
+
+# No ports, no panel: rssignal reaches this at
+# http://<this add-on's hostname>:8098/message over Home Assistant's internal
+# network, and nothing else needs to.
+
+options:
+  api_key: ""
+  rssignal_url: ""
+  rssignal_token: ""
+  token: ""
+  allowed_senders: []
+  model: claude-sonnet-5-5
+  effort: low
+  idle_minutes: 20
+  log_level: info
+
+schema:
+  # A Claude API key, from the Claude Console. Best in a workspace of its own
+  # with a monthly spend limit. Required.
+  api_key: password
+  # Where rssignal is: http://<rssignal's hostname>:8099. Required.
+  rssignal_url: str
+  # rssignal's `api_token`, which its /api/send and /api/typing ask of anything
+  # that isn't Home Assistant itself.
+  rssignal_token: password?
+  # The token rssignal sends with each message: its `listen_token`. Empty:
+  # none is asked for.
+  token: password?
+  # The phone numbers whose messages are answered (+31…). Nobody else's are:
+  # every answer costs money.
+  allowed_senders:
+    - match(^\+[1-9][0-9]{6,14}$)
+  model: str
+  # How hard Claude thinks before answering. `low` is quick and cheap, and
+  # enough for chat.
+  effort: list(low|medium|high|xhigh|max)
+  # After this many quiet minutes the next message starts a new conversation.
+  # Set it to the group's disappearing-messages timer.
+  idle_minutes: int(1,1440)
+  log_level: list(debug|info|warning|error)

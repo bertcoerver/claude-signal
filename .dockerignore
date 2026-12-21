@@ -1,0 +1,10 @@
+# The image is built with the repository root as its context (see
+# addon/Dockerfile). Everything is left out except what the Dockerfile copies.
+*
+!LICENSE
+!README.md
+!pyproject.toml
+!src
+!addon/rootfs
+**/__pycache__
+**/*.egg-info

@@ -1,0 +1,5 @@
+# Base image per architecture: the same Debian Trixie base rssignal uses,
+# which brings Python 3.13, s6-overlay and bashio.
+build_from:
+  aarch64: ghcr.io/hassio-addons/debian-base:9.4.0
+  amd64: ghcr.io/hassio-addons/debian-base:9.4.0

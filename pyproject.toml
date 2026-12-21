@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=61.0", "setuptools-scm>=8"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "claude-signal"
+dynamic = ["version"]
+description = "Talk with Claude in a Signal group, through rssignal."
+readme = "README.md"
+requires-python = ">=3.13"
+authors = [
+    {name = "Bert Coerver", email = "bertcoerver@users.noreply.github.com"}
+]
+license = "MIT"
+
+# Signal itself is rssignal's business: this only speaks HTTP to it, and to the
+# Claude API through Anthropic's SDK.
+dependencies = ["anthropic>=2.23,<3"]
+
+[project.scripts]
+claude-signal = "claude_signal.server:main"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+    "pytest-xdist>=3.0",
+]
+
+[tool.pytest.ini_options]
+addopts = "-n auto"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+# A checkout without tags (or without commits) still installs.
+[tool.setuptools_scm]
+fallback_version = "0.0.0"

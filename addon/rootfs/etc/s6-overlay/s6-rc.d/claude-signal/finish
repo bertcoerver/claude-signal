@@ -1,0 +1,12 @@
+#!/usr/bin/with-contenv bashio
+#
+# claude-signal does not exit on its own: reaching here means it was stopped,
+# or died. Stopped: take the container down. Died: s6 starts it again.
+declare exit_code="${1}"
+
+if [[ "${exit_code}" -eq 0 ]] || [[ "${exit_code}" -eq 256 ]]; then
+    bashio::log.info "claude-signal stopped."
+    exec /run/s6/basedir/bin/halt
+fi
+
+bashio::log.warning "claude-signal stopped unexpectedly (${exit_code}); restarting."
