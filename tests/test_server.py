@@ -80,6 +80,22 @@ def test_a_photo_without_text_is_a_message(served):
     assert bot.received[0]["attachments"][0]["data"] == "/9j/2Q=="
 
 
+def test_a_message_with_a_phone_photo_fits(served):
+    bot, url = served
+    body = {**MESSAGE, "attachments": [{"content_type": "image/jpeg", "data": "A" * (5 * 1024 * 1024)}]}
+    assert post(url, body) == 202
+    assert len(bot.received) == 1
+
+
+def test_too_large_a_message_is_refused(served, monkeypatch):
+    from claude_signal import server
+
+    monkeypatch.setattr(server, "MAX_BODY", 1000)
+    bot, url = served
+    assert post(url, {**MESSAGE, "text": "x" * 2000}) == 413
+    assert bot.received == []
+
+
 def test_health(served):
     _, url = served
     with urlopen(url + "/", timeout=5) as r:

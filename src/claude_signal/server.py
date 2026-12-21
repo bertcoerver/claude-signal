@@ -38,7 +38,9 @@ from .usage import Ledger
 log = logging.getLogger("claude_signal")
 
 DEFAULT_PORT = 8098
-MAX_BODY = 1 << 20
+# A message with photos in it: rssignal scales them down, but a few of them
+# at up to 10 MB each, in base64, must still fit.
+MAX_BODY = 64 << 20
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -76,8 +78,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
         try:
             length = int(self.headers.get("Content-Length") or 0)
-            if length > MAX_BODY:
-                raise ValueError("too large")
+        except ValueError:
+            length = -1
+        if length > MAX_BODY or length < 0:
+            log.warning("Refused a message of %s bytes: more than %s.", length, MAX_BODY)
+            self.close_connection = True
+            self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "Too large."})
+            return
+        try:
             message = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(message, dict):
                 raise ValueError("not an object")
