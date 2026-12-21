@@ -53,26 +53,28 @@ class Conversations:
             json.dump(self._all, f, ensure_ascii=False)
         os.replace(new, self.path)
 
-    def _current(self, key: str, now: float) -> dict:
+    def _current(self, key: str, now: float, setup: str) -> dict:
         found = self._all.get(key)
-        if found and (now - found.get("last", 0) > self.idle_seconds or found.get("setup", "") != self.setup):
+        if found and (now - found.get("last", 0) > self.idle_seconds or found.get("setup", "") != setup):
             found = None
         if not found:
-            found = {"messages": [], "last": now, "setup": self.setup}
+            found = {"messages": [], "last": now, "setup": setup}
             self._all[key] = found
         return found
 
-    def add_user(self, key: str, content: list[dict], now: float | None = None) -> list[dict]:
+    def add_user(self, key: str, content: list[dict], now: float | None = None, setup: str | None = None) -> list[dict]:
         """Add what was written to the conversation; return the messages to send.
 
         A conversation that went quiet too long is started over first. If it
         ends in a user turn already, because the last request failed, this is
         added to that turn: the API wants user and assistant turns to take
-        turns, and the earlier question is still worth answering.
+        turns, and the earlier question is still worth answering. ``setup``
+        is what the group's model and tools are now (the default: the one given
+        at the start); a conversation started with another is started over.
         """
         now = time.time() if now is None else now
         with self._lock:
-            conv = self._current(key, now)
+            conv = self._current(key, now, self.setup if setup is None else setup)
             msgs = conv["messages"]
             if msgs and msgs[-1]["role"] == "user":
                 msgs[-1]["content"].extend(content)

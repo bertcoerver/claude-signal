@@ -29,6 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__
 from .bot import Bot
+from .choices import Choices
 from .claude import Claude, setup
 from .conversations import Conversations
 from .rssignal import Rssignal
@@ -116,6 +117,8 @@ def build(settings: Settings, claude=None, rssignal=None) -> Bot:
         rssignal=rssignal or Rssignal(settings.rssignal_url, settings.rssignal_token),
         conversations=Conversations(os.path.join(settings.data_dir, "conversations.json"), settings.idle_minutes, setup(settings)),
         ledger=Ledger(os.path.join(settings.data_dir, "usage.jsonl")),
+        settings=settings,
+        choices=Choices(os.path.join(settings.data_dir, "groups.json")),
     )
 
 

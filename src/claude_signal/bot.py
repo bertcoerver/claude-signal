@@ -6,12 +6,19 @@ up another's. Messages that arrive while Claude is still answering wait in the
 queue, and are then taken together as one turn: three quick messages get one
 answer, not three.
 
-Two commands are the bot's own, at the start of a message:
+These commands are the bot's own, at the start of a message:
 
 ``/new``
     Forget the conversation now. Anything after it starts the new one.
 ``/cost``
     What the answers cost today and this month (see :mod:`.usage`).
+``/model [name]``, ``/effort [level]``
+    Say, or change, which model answers in this group and how hard it thinks
+    (see :mod:`.choices`). A new model starts a new conversation; ``default``
+    goes back to the add-on's options. The group's description says what is
+    set, and is updated when that changes.
+``/help``
+    These commands.
 
 Anything else, a ``/word`` included, goes to Claude as written.
 """
@@ -25,10 +32,12 @@ import threading
 import time
 from datetime import datetime
 
-from .claude import Answer, ClaudeFailed
+from .choices import MODELS, Choices, description, model_id, model_name
+from .claude import Answer, ClaudeFailed, setup
 from .conversations import Conversations
 from .pieces import pieces
 from .rssignal import SendFailed
+from .settings import EFFORTS, Settings
 from .usage import Ledger
 
 log = logging.getLogger(__name__)
@@ -36,7 +45,14 @@ log = logging.getLogger(__name__)
 # Signal stops showing "typing…" after about 15 seconds unless told again.
 TYPING_EVERY = 10
 
-_COMMAND = re.compile(r"^/(new|cost)\b\s*(.*)$", re.IGNORECASE | re.DOTALL)
+_COMMAND = re.compile(r"^/(new|cost|model|effort|help)\b\s*(.*)$", re.IGNORECASE | re.DOTALL)
+
+HELP = f"""\
+/new: start a new conversation (also after {{idle}} quiet minutes)
+/cost: what the answers cost today and this month
+/model: which model answers; /model {"|".join(MODELS)} or a model id to change it, /model default to go back
+/effort: how hard it thinks; /effort {"|".join(EFFORTS)}, or default
+/help: this list"""
 
 
 def command(text: str) -> tuple[str, str]:
@@ -79,6 +95,10 @@ def heading(when: float, name: str) -> str:
     return f"[{stamp} · {name}]" if name else f"[{stamp}]"
 
 
+# Groups where "typing…" last failed, so the log says so once, not every 10 s.
+_typing_failed: set[str] = set()
+
+
 class Typing:
     """Shows "typing…" in a group, again every few seconds, until stopped."""
 
@@ -91,7 +111,13 @@ class Typing:
         try:
             self.rssignal.typing(self.to, stop=stop)
         except SendFailed as exc:
-            log.debug("typing: %s", exc)
+            if self.to not in _typing_failed:
+                _typing_failed.add(self.to)
+                log.warning("Couldn't show typing in %s: %s", self.to, exc)
+            return
+        if self.to in _typing_failed:
+            _typing_failed.discard(self.to)
+            log.info("Typing shows in %s again.", self.to)
 
     def _run(self) -> None:
         while True:
@@ -110,8 +136,24 @@ class Typing:
 
 
 class Bot:
-    def __init__(self, *, claude, rssignal, conversations: Conversations, ledger: Ledger, clock=time.time, typing_every: float = TYPING_EVERY):
+    def __init__(
+        self,
+        *,
+        claude,
+        rssignal,
+        conversations: Conversations,
+        ledger: Ledger,
+        settings: Settings | None = None,
+        choices: Choices | None = None,
+        clock=time.time,
+        typing_every: float = TYPING_EVERY,
+    ):
         self.claude = claude
+        self.settings = settings or Settings()
+        self.choices = choices or Choices(None)
+        # Descriptions tried in this run, so one that fails isn't tried again
+        # with every message.
+        self._described: dict[str, str] = {}
         self.rssignal = rssignal
         self.conversations = conversations
         self.ledger = ledger
@@ -179,19 +221,91 @@ class Bot:
             elif cmd == "cost":
                 self.say(to, self.ledger.summary(self.clock()))
                 continue
+            elif cmd == "model":
+                self.say(to, self.set_model(to, rest))
+                continue
+            elif cmd == "effort":
+                self.say(to, self.set_effort(to, rest))
+                continue
+            elif cmd == "help":
+                idle = self.settings.idle_minutes
+                self.say(to, HELP.format(idle=int(idle) if idle == int(idle) else idle))
+                continue
             parts.extend(attachments(message.get("attachments")))
             if rest:
                 parts.append({"type": "text", "text": rest})
         if parts:
             self.turn(to, parts, name)
+        self.describe(to)
+
+    # --- settings -----------------------------------------------------------
+
+    def current(self, to: str) -> Settings:
+        """The settings Claude answers with in this group."""
+        return self.choices.settings(to, self.settings)
+
+    def _now_set(self, to: str) -> str:
+        s = self.current(to)
+        return f"{model_name(s.model)} ({s.model}), effort {s.effort}"
+
+    def set_model(self, to: str, given: str) -> str:
+        if not given:
+            return f"Now: {self._now_set(to)}.\nChange it with /model {'|'.join(MODELS)}, a model id, or default."
+        before = self.current(to).model
+        if given.strip().lower() == "default":
+            self.choices.choose(to, model=None)
+        else:
+            model = model_id(given)
+            if model == before:
+                return f"Already {model_name(model)}."
+            problem = self.claude.check_model(model)
+            if problem:
+                return f"Not changed: {problem}."
+            self.choices.choose(to, model=model)
+        if self.current(to).model == before:
+            return f"Now: {self._now_set(to)}."
+        # Another model can't carry on the conversation (its thinking belongs
+        # to the model that wrote it), so it starts over.
+        self.conversations.reset(to)
+        log.info("%s: model now %s", to, self.current(to).model)
+        return f"Now: {self._now_set(to)}. New conversation."
+
+    def set_effort(self, to: str, given: str) -> str:
+        if not given:
+            return f"Now: {self._now_set(to)}.\nChange it with /effort {'|'.join(EFFORTS)}, or default."
+        given = given.strip().lower()
+        if given == "default":
+            self.choices.choose(to, effort=None)
+        elif given in EFFORTS:
+            self.choices.choose(to, effort=given)
+        else:
+            return f"Not changed: effort is one of {', '.join(EFFORTS)}, or default."
+        log.info("%s: effort now %s", to, self.current(to).effort)
+        return f"Now: {self._now_set(to)}."
+
+    def describe(self, to: str) -> None:
+        """Make the group's description say how Claude is set, if it doesn't yet."""
+        text = description(self.current(to))
+        if self.choices.described(to) == text or self._described.get(to) == text:
+            return
+        self._described[to] = text
+        try:
+            self.rssignal.describe(to, text)
+        except SendFailed as exc:
+            log.warning("Couldn't set the description of %s: %s", to, exc)
+            return
+        self.choices.note_described(to, text)
+
+    # --- a turn -------------------------------------------------------------
 
     def turn(self, to: str, parts: list[dict], name: str = "") -> None:
         now = self.clock()
+        settings = self.current(to)
         content = [{"type": "text", "text": heading(now, name)}, *parts]
-        messages = self.conversations.add_user(to, content, now)
+        messages = self.conversations.add_user(to, content, now, setup(settings))
         try:
             with Typing(self.rssignal, to, self.typing_every):
-                answer: Answer = self.claude.ask(messages)
+                answer: Answer = self.claude.ask(messages, settings)
         except ClaudeFailed as exc:
             # The question stays in the conversation: the next message is added
             # to it, and both get answered.

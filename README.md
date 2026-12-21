@@ -21,6 +21,9 @@ Setting it up under Home Assistant: [addon/DOCS.md](addon/DOCS.md).
   and `/cost` are handled here; "typing…" is shown, and sent again every 10
   seconds, while Claude thinks. Answers go out with `"text_mode": "styled"`, so
   rssignal turns `**bold**` and the like into Signal's text styles.
+- **`choices.py`**: the model and effort a group chose with `/model` and
+  `/effort`, in `groups.json`, and the group description that names them (set
+  through rssignal's `/api/group`).
 - **`conversations.py`**: one conversation per group in `conversations.json`,
   dropped after `idle_minutes` without a message. Answers are kept as the whole
   `content` the API returned.

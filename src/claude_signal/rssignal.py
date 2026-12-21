@@ -42,5 +42,9 @@ class Rssignal:
             body["text_mode"] = "styled"
         self._post("/api/send", body)
 
+    def describe(self, to: str, description: str) -> None:
+        """Set the group's description (rssignal 0.14.2 or later)."""
+        self._post("/api/group", {"to": to, "description": description})
+
     def typing(self, to: str, stop: bool = False) -> None:
         self._post("/api/typing", {"to": to, "stop": stop}, timeout=15)

@@ -8,7 +8,8 @@ conversation.
 
 This add-on doesn't talk to Signal itself. The **rssignal** add-on does: it
 passes on every message of the group to this add-on, and sends the answers
-back. rssignal 0.13.0 is enough for text; photos and text styles need 0.14.0.
+back. rssignal 0.13.0 is enough for text; photos and text styles need 0.14.0,
+and the group description that shows the model needs 0.14.2.
 
 ```
 you ──Signal──▶ rssignal ──every message in "Claude"──▶ Claude in Signal ──▶ Claude API
@@ -60,6 +61,16 @@ you ──Signal──▶ rssignal ──every message in "Claude"──▶ Clau
   message starts the new one: `/new what's a good name for a cat?`
 - **`/cost`** says what the answers cost today and this month. It's an
   estimate from the token counts at list prices; the Console has the real bill.
+- **`/model`** says which model answers here; `/model opus` (or `sonnet`,
+  `haiku`, `fable`, or a full model id) changes it, and `/model default` goes
+  back to the `model` option. A new model starts a new conversation.
+- **`/effort`** says how hard Claude thinks; `/effort high` (or `low`,
+  `medium`, `xhigh`, `max`, `default`) changes it, keeping the conversation.
+  Higher effort is slower and costs more.
+- The group's **description** says what is set, such as "Claude Sonnet 5.5 ·
+  effort low · web on", and is changed when you change it (Signal shows a line
+  in the chat when it does). The choice is kept across restarts.
+- **`/help`** lists the commands.
 - **Photos** you send go to Claude with your message, so you can ask what's in
   one. Videos, voice notes and other files it can't see; it's told you sent
   one.
@@ -73,6 +84,9 @@ you ──Signal──▶ rssignal ──every message in "Claude"──▶ Clau
 - If Claude can't answer (a rate limit, the spend limit, the API being down),
   the group gets a line saying so. Your question is kept: the next message you
   write gets an answer to both.
+- "typing…" shows while Claude answers, if your phone shows typing indicators
+  at all (Signal → Settings → Privacy → Typing indicators: off there hides
+  everyone's). If it still doesn't show, this add-on's log says why.
 
 Claude can't set reminders or write later: it only ever answers. It knows the
 date and time, and your Signal name, because each message is sent to it with
@@ -97,6 +111,8 @@ them; with `web` on, searches use your timezone to find local results.
 
 In the add-on's `/data`, so Home Assistant's backups include it:
 
+- `groups.json`: the model and effort each group chose, and the description
+  last given to it.
 - `conversations.json`: the conversation of each group, until it goes quiet,
   photos included.
 - `usage.jsonl`: one line per answer with its token counts and estimated

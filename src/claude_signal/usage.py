@@ -24,6 +24,7 @@ PRICES = {
     "claude-opus-5": (5.00, 25.00, 0.50),
     "claude-opus-4-8": (5.00, 25.00, 0.50),
     "claude-haiku-5-5": (0.10, 0.50, 0.01),
+    "claude-fable-5-2": (8.00, 40.00, 0.20),
 }
 # For a model not in the list: the price of the default.
 FALLBACK_PRICE = PRICES["claude-sonnet-5-5"]

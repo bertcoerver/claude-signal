@@ -180,3 +180,28 @@ def test_a_spend_limit_is_not_a_rate_limit():
 def test_no_connection():
     exc = anthropic.APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com"))
     assert reason(exc) == "couldn't reach the API"
+
+
+class FakeModels:
+    def __init__(self, known):
+        self.known = known
+
+    def retrieve(self, model):
+        if model not in self.known:
+            raise _error(anthropic.NotFoundError, 404, f"model: {model}")
+        return object()
+
+
+def test_a_model_is_checked_with_the_models_api():
+    client = FakeClient(response([]))
+    client.models = FakeModels({"claude-opus-5-5"})
+    claude = Claude(Settings(), client=client)
+    assert claude.check_model("claude-opus-5-5") == ""
+    assert claude.check_model("claude-nope") == "there's no model called claude-nope"
+
+
+def test_the_groups_settings_are_used():
+    client = FakeClient(response([{"type": "text", "text": "Hi"}]))
+    Claude(Settings(), client=client).ask([], Settings(model="claude-opus-5-5", effort="high"))
+    assert client.beta.messages.kwargs["model"] == "claude-opus-5-5"
+    assert client.beta.messages.kwargs["output_config"] == {"effort": "high"}

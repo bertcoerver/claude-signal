@@ -288,3 +288,120 @@ def test_a_paused_answer_keeps_every_part(parts):
     bot.handle(GROUP, [message("Thanks")])
     assert [m["role"] for m in claude.asked[1]] == ["user", "assistant", "assistant", "user"]
     assert claude.asked[1][1]["content"] == searching
+
+
+# --- /model, /effort, the description, typing -----------------------------------
+
+import logging  # noqa: E402
+
+from claude_signal import bot as bot_module  # noqa: E402
+from claude_signal.choices import Choices, description, model_name  # noqa: E402
+from claude_signal.settings import Settings  # noqa: E402
+
+
+def test_model_says_what_answers(parts):
+    bot, claude, rssignal, _ = parts
+    bot.handle(GROUP, [message("/model")])
+    assert rssignal.texts()[-1].startswith("Now: Sonnet 5.5 (claude-sonnet-5-5), effort low.")
+    assert claude.asked == []
+
+
+def test_a_new_model_answers_from_a_new_conversation(parts):
+    bot, claude, rssignal, _ = parts
+    bot.handle(GROUP, [message("Hi")])
+    bot.handle(GROUP, [message("/model opus")])
+    assert rssignal.texts()[-1] == "Now: Opus 5.5 (claude-opus-5-5), effort low. New conversation."
+    bot.handle(GROUP, [message("Again")])
+    assert len(claude.asked[1]) == 1
+    assert claude.settings_used[1].model == "claude-opus-5-5"
+    # Other groups keep the default.
+    bot.handle("group:Other=", [message("Elsewhere", to="group:Other=")])
+    assert claude.settings_used[2].model == "claude-sonnet-5-5"
+
+
+def test_an_unknown_model_changes_nothing(parts):
+    bot, claude, rssignal, _ = parts
+    bot.handle(GROUP, [message("/model gpt-9")])
+    assert rssignal.texts()[-1] == "Not changed: there's no model called gpt-9."
+    assert bot.current(GROUP).model == "claude-sonnet-5-5"
+
+
+def test_model_default_goes_back(parts):
+    bot, _, rssignal, _ = parts
+    bot.handle(GROUP, [message("/model haiku")])
+    bot.handle(GROUP, [message("/model default")])
+    assert bot.current(GROUP).model == "claude-sonnet-5-5"
+    assert rssignal.texts()[-1].endswith("New conversation.")
+
+
+def test_effort_changes_and_the_conversation_stays(parts):
+    bot, claude, rssignal, clock = parts
+    bot.handle(GROUP, [message("Hi")])
+    bot.handle(GROUP, [message("/effort HIGH")])
+    assert rssignal.texts()[-1] == "Now: Sonnet 5.5 (claude-sonnet-5-5), effort high."
+    clock.now += 60
+    bot.handle(GROUP, [message("Think harder")])
+    assert len(claude.asked[1]) == 3
+    assert claude.settings_used[1].effort == "high"
+
+
+def test_a_wrong_effort_changes_nothing(parts):
+    bot, _, rssignal, _ = parts
+    bot.handle(GROUP, [message("/effort extreme")])
+    assert rssignal.texts()[-1].startswith("Not changed: effort is one of low, medium,")
+    assert bot.current(GROUP).effort == "low"
+
+
+def test_choices_survive_a_restart(tmp_path):
+    path = str(tmp_path / "groups.json")
+    Choices(path).choose(GROUP, model="claude-opus-5-5", effort="high")
+    s = Choices(path).settings(GROUP, Settings())
+    assert (s.model, s.effort) == ("claude-opus-5-5", "high")
+    assert Choices(path).settings("group:Other=", Settings()).model == "claude-sonnet-5-5"
+
+
+def test_the_description_names_the_settings_and_follows_them(parts):
+    bot, _, rssignal, _ = parts
+    bot.handle(GROUP, [message("Hi")])
+    bot.handle(GROUP, [message("And again")])
+    assert rssignal.descriptions == [(GROUP, description(Settings(effort="low")))]
+    assert rssignal.descriptions[0][1].startswith("Claude Sonnet 5.5 · effort low · web on\n")
+    bot.handle(GROUP, [message("/effort medium")])
+    assert rssignal.descriptions[-1][1].startswith("Claude Sonnet 5.5 · effort medium")
+    assert len(rssignal.descriptions) == 2
+
+
+def test_a_description_that_fails_is_not_tried_with_every_message(parts, caplog):
+    bot, _, rssignal, _ = parts
+    rssignal.fail_describe = True
+    with caplog.at_level(logging.WARNING):
+        bot.handle(GROUP, [message("Hi")])
+        bot.handle(GROUP, [message("Hi again")])
+    assert sum("Couldn't set the description" in r.message for r in caplog.records) == 1
+    assert rssignal.texts() == ["Hello!", "Hello!"]
+
+
+def test_typing_that_fails_is_in_the_log_once(parts, caplog, monkeypatch):
+    monkeypatch.setattr(bot_module, "_typing_failed", set())
+    bot, _, rssignal, _ = parts
+    rssignal.fail_typing = True
+    with caplog.at_level(logging.WARNING):
+        bot.handle(GROUP, [message("Hi")])
+        bot.handle(GROUP, [message("Hi again")])
+    warned = [r.message for r in caplog.records if "typing" in r.message]
+    assert warned == [f"Couldn't show typing in {GROUP}: /api/typing: 502 Failed to send message"]
+    assert rssignal.texts() == ["Hello!", "Hello!"]
+
+
+def test_help(parts):
+    bot, claude, rssignal, _ = parts
+    bot.handle(GROUP, [message("/help")])
+    assert "/model" in rssignal.texts()[-1] and "20 quiet minutes" in rssignal.texts()[-1]
+    assert claude.asked == []
+
+
+@pytest.mark.parametrize(("model", "name"), [
+    ("claude-sonnet-5-5", "Sonnet 5.5"), ("claude-opus-4-8", "Opus 4.8"), ("claude-sonnet-5", "Sonnet 5"), ("odd", "odd"),
+])
+def test_model_names(model, name):
+    assert model_name(model) == name

@@ -205,13 +205,26 @@ class Claude:
         # Retries a rate limit or an overloaded API a few times by itself first.
         self.client = client or anthropic.Anthropic(max_retries=3, timeout=300)
 
-    def ask(self, messages: list[dict]) -> Answer:
+    def check_model(self, model: str) -> str:
+        """``""`` if the API knows ``model``, else why not. A Models API lookup,
+        which costs nothing."""
+        try:
+            self.client.models.retrieve(model)
+        except anthropic.NotFoundError:
+            return f"there's no model called {model}"
+        except anthropic.APIError as exc:
+            return reason(exc)
+        return ""
+
+    def ask(self, messages: list[dict], settings: Settings | None = None) -> Answer:
+        """Claude's answer to ``messages``; ``settings`` are the group's, if it chose any."""
+        settings = settings or self.settings
         responses = []
         container = None
         sent = list(messages)
         try:
             while True:
-                response = self.client.beta.messages.create(**request(self.settings, sent, container))
+                response = self.client.beta.messages.create(**request(settings, sent, container))
                 responses.append(response)
                 if response.stop_reason != "pause_turn" or len(responses) > MAX_RESUMES:
                     break
