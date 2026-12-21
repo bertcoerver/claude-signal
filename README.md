@@ -10,8 +10,7 @@ you ──Signal──▶ rssignal ──POST /message──▶ claude-signal �
     ◀─Signal── rssignal ◀── /api/send ─────┘
 ```
 
-Setting it up under Home Assistant: [addon/DOCS.md](addon/DOCS.md). The plan it
-was built from, with what comes next: [PLAN.md](PLAN.md).
+Setting it up under Home Assistant: [addon/DOCS.md](addon/DOCS.md).
 
 ## How it works
 
