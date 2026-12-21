@@ -12,11 +12,12 @@ def answer(text: str = "Hello!", **kw) -> Answer:
     content = kw.pop("content", None)
     if content is None:
         content = [{"type": "thinking", "thinking": "", "signature": "sig"}, {"type": "text", "text": text}]
+    model = kw.pop("model", "claude-sonnet-5-5")
     return Answer(
         text=text,
-        content=content,
-        model=kw.pop("model", "claude-sonnet-5-5"),
-        usage=kw.pop("usage", {"input_tokens": 100, "output_tokens": 20}),
+        turns=kw.pop("turns", [content] if content else []),
+        model=model,
+        usages=[(model, kw.pop("usage", {"input_tokens": 100, "output_tokens": 20}))],
         stop_reason=kw.pop("stop_reason", "end_turn"),
         **kw,
     )
@@ -46,15 +47,17 @@ class FakeClaude:
 class FakeRssignal:
     def __init__(self, fail: bool = False):
         self.sent: list[tuple[str, str]] = []
+        self.styled: list[bool] = []
         self.typing_calls: list[tuple[str, bool]] = []
         self.fail = fail
         self._lock = threading.Lock()
 
-    def send(self, to, message):
+    def send(self, to, message, styled=False):
         if self.fail:
             raise SendFailed("down")
         with self._lock:
             self.sent.append((to, message))
+            self.styled.append(styled)
 
     def typing(self, to, stop=False):
         with self._lock:

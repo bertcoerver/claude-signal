@@ -17,16 +17,18 @@ Setting it up under Home Assistant: [addon/DOCS.md](addon/DOCS.md).
 - **`server.py`**: `POST /message` checks the token and the sender, queues the
   message and answers 202 at once.
 - **`bot.py`**: a queue and a thread per group. What arrives while Claude is
-  answering is taken together as the next turn. `/new` and `/cost` are handled
-  here; "typing…" is shown, and sent again every 10 seconds, while Claude
-  thinks.
+  answering is taken together as the next turn, photos as image blocks. `/new`
+  and `/cost` are handled here; "typing…" is shown, and sent again every 10
+  seconds, while Claude thinks. Answers go out with `"text_mode": "styled"`, so
+  rssignal turns `**bold**` and the like into Signal's text styles.
 - **`conversations.py`**: one conversation per group in `conversations.json`,
   dropped after `idle_minutes` without a message. Answers are kept as the whole
   `content` the API returned.
 - **`claude.py`**: the request. A fixed system prompt (the date and time go in
   front of each user turn instead, so the prompt cache keeps working),
-  top-level `cache_control`, `effort` from the options, and server-side refusal
-  fallbacks (`fallbacks: "default"`).
+  top-level `cache_control`, `effort` from the options, server-side refusal
+  fallbacks (`fallbacks: "default"`), and with `web` on the web search and web
+  fetch server tools; a turn that pauses while searching is resumed.
 - **`pieces.py`**: an answer over 2000 bytes, rssignal's limit, cut into several
   messages between paragraphs or sentences.
 - **`usage.py`**: tokens and an estimated price per answer in `usage.jsonl`, for
@@ -46,8 +48,8 @@ export CLAUDE_SIGNAL_DATA=./data
 .venv/bin/claude-signal serve --port 8098
 ```
 
-Also `CLAUDE_SIGNAL_MODEL`, `CLAUDE_SIGNAL_EFFORT` and
-`CLAUDE_SIGNAL_IDLE_MINUTES`; see `settings.py`.
+Also `CLAUDE_SIGNAL_MODEL`, `CLAUDE_SIGNAL_EFFORT`, `CLAUDE_SIGNAL_IDLE_MINUTES`
+and `CLAUDE_SIGNAL_WEB`; see `settings.py`.
 
 ## Tests
 

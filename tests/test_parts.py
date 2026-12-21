@@ -127,3 +127,22 @@ def test_settings_from_the_environment():
 def test_a_wrong_effort_is_refused():
     with pytest.raises(ValueError):
         from_env({"CLAUDE_SIGNAL_EFFORT": "huge"})
+
+
+def test_a_conversation_from_another_setup_starts_over(tmp_path):
+    path = str(tmp_path / "c.json")
+    Conversations(path, setup="sonnet|web=0").add_user("g", _user("one"), now=0)
+    assert len(Conversations(path, setup="sonnet|web=0").add_user("g", _user("two"), now=1)) == 1  # same turn, merged
+    assert Conversations(path, setup="sonnet|web=1").add_user("g", _user("three"), now=2)[0]["content"] == _user("three")
+
+
+def test_searches_are_counted_and_priced(tmp_path):
+    ledger = Ledger(str(tmp_path / "u.jsonl"))
+    line = ledger.record(model="claude-sonnet-5-5", usage={"server_tool_use": {"web_search_requests": 3}})
+    assert line["web_searches"] == 3 and line["cost"] == pytest.approx(0.03)
+    assert ", 3 web searches" in ledger.summary().splitlines()[0]
+
+
+def test_the_web_can_be_turned_off():
+    assert from_env({}).web is True
+    assert from_env({"CLAUDE_SIGNAL_WEB": "false"}).web is False

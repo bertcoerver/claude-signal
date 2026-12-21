@@ -47,6 +47,33 @@ def command(text: str) -> tuple[str, str]:
     return match.group(1).lower(), match.group(2).strip()
 
 
+# What the API takes as an image, and how big: 5 MB each.
+IMAGE_TYPES = ("image/jpeg", "image/png", "image/gif", "image/webp")
+IMAGE_MAX_BYTES = 5 * 1024 * 1024
+
+
+def attachments(given) -> list[dict]:
+    """Content blocks for what came with a message: each photo as an image, and
+    a line about anything Claude can't see, so it can say so."""
+    blocks: list[dict] = []
+    for item in given if isinstance(given, list) else []:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("content_type") or "").lower()
+        data = item.get("data")
+        what = item.get("filename") or kind or "a file"
+        if kind in IMAGE_TYPES and isinstance(data, str) and data:
+            if len(data) * 3 // 4 > IMAGE_MAX_BYTES:
+                blocks.append({"type": "text", "text": f"[They sent a photo too large for you to see ({what}).]"})
+                continue
+            blocks.append({"type": "image", "source": {"type": "base64", "media_type": kind, "data": data}})
+            if item.get("caption"):
+                blocks.append({"type": "text", "text": str(item["caption"])})
+        else:
+            blocks.append({"type": "text", "text": f"[They sent something you can't see: {what}.]"})
+    return blocks
+
+
 def heading(when: float, name: str) -> str:
     stamp = datetime.fromtimestamp(when).astimezone().strftime("%A %d %B %Y, %H:%M")
     return f"[{stamp} · {name}]" if name else f"[{stamp}]"
@@ -136,30 +163,31 @@ class Bot:
 
     def handle(self, to: str, batch: list[dict]) -> None:
         """Answer what was written in one group since the last answer."""
-        texts: list[str] = []
+        parts: list[dict] = []  # content blocks for Claude, in the order written
         name = ""
         for message in batch:
             name = name or str(message.get("from_name") or "")
             cmd, rest = command(str(message.get("text") or ""))
-            if cmd and texts:
-                self.turn(to, texts, name)  # what came before the command first
-                texts = []
+            if cmd and parts:
+                self.turn(to, parts, name)  # what came before the command first
+                parts = []
             if cmd == "new":
                 self.conversations.reset(to)
                 log.info("%s: new conversation", to)
-                if not rest:
+                if not rest and not message.get("attachments"):
                     self.say(to, "New conversation.")
             elif cmd == "cost":
                 self.say(to, self.ledger.summary(self.clock()))
                 continue
+            parts.extend(attachments(message.get("attachments")))
             if rest:
-                texts.append(rest)
-        if texts:
-            self.turn(to, texts, name)
+                parts.append({"type": "text", "text": rest})
+        if parts:
+            self.turn(to, parts, name)
 
-    def turn(self, to: str, texts: list[str], name: str = "") -> None:
+    def turn(self, to: str, parts: list[dict], name: str = "") -> None:
         now = self.clock()
-        content = [{"type": "text", "text": heading(now, name) + "\n" + "\n\n".join(texts)}]
+        content = [{"type": "text", "text": heading(now, name)}, *parts]
         messages = self.conversations.add_user(to, content, now)
         try:
             with Typing(self.rssignal, to, self.typing_every):
@@ -170,23 +198,29 @@ class Bot:
             self.say(to, f"Claude didn't answer: {exc}")
             return
 
-        self.ledger.record(model=answer.model, usage=answer.usage, group=to, when=self.clock())
+        for model, usage in answer.usages:
+            self.ledger.record(model=model, usage=usage, group=to, when=self.clock())
         if answer.refused is not None:
             self.conversations.drop_question(to)
             why = f" ({answer.refused})" if answer.refused else ""
             self.say(to, f"Claude declined to answer that{why}. Try asking differently.")
             return
-        self.conversations.add_answer(to, answer.content, self.clock())
+        self.conversations.add_answer(to, answer.turns, self.clock())
 
         text = answer.text
         if answer.stop_reason == "max_tokens":
             text += "\n\n(Cut off: the answer was too long.)"
-        self.say(to, text or "(Claude answered with nothing.)")
+        if text:
+            self.say(to, text, styled=True)
+        else:
+            self.say(to, "(Claude answered with nothing.)")
 
-    def say(self, to: str, text: str) -> None:
+    def say(self, to: str, text: str, styled: bool = False) -> None:
+        """Send ``text``, in pieces if it's long. ``styled`` for Claude's own
+        words, where **bold** is meant as bold; not for this bot's lines."""
         for piece in pieces(text):
             try:
-                self.rssignal.send(to, piece)
+                self.rssignal.send(to, piece, styled=styled)
             except SendFailed as exc:
                 log.error("sending to %s: %s", to, exc)
                 return

@@ -32,6 +32,8 @@ class Settings:
     # the group's disappearing-message timer, so what Claude remembers is what
     # is still on the screen.
     idle_minutes: float = 20
+    # Web search and web fetch. Searches cost extra ($10 per 1000).
+    web: bool = True
     data_dir: str = "/data"
 
 
@@ -57,6 +59,7 @@ def from_env(env: dict[str, str] | None = None) -> Settings:
         model=get("MODEL") or DEFAULT_MODEL,
         effort=effort,
         idle_minutes=float(get("IDLE_MINUTES") or 20),
+        web=get("WEB", "true").lower() not in ("0", "false", "no", "off"),
         data_dir=get("DATA") or "/data",
     )
 

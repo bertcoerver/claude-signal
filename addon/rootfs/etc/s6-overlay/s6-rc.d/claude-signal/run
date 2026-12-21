@@ -25,9 +25,10 @@ CLAUDE_SIGNAL_ALLOWED_SENDERS="$(jq -r '(.allowed_senders // []) | join(",")' /d
 CLAUDE_SIGNAL_MODEL="$(option model)"
 CLAUDE_SIGNAL_EFFORT="$(option effort)"
 CLAUDE_SIGNAL_IDLE_MINUTES="$(option idle_minutes)"
+CLAUDE_SIGNAL_WEB="$(jq -r 'if .web == false then "false" else "true" end' /data/options.json)"
 CLAUDE_SIGNAL_DATA=/data
 export ANTHROPIC_API_KEY CLAUDE_SIGNAL_RSSIGNAL_URL CLAUDE_SIGNAL_RSSIGNAL_TOKEN \
     CLAUDE_SIGNAL_TOKEN CLAUDE_SIGNAL_ALLOWED_SENDERS CLAUDE_SIGNAL_MODEL \
-    CLAUDE_SIGNAL_EFFORT CLAUDE_SIGNAL_IDLE_MINUTES CLAUDE_SIGNAL_DATA
+    CLAUDE_SIGNAL_EFFORT CLAUDE_SIGNAL_IDLE_MINUTES CLAUDE_SIGNAL_WEB CLAUDE_SIGNAL_DATA
 
 exec claude-signal serve --host 0.0.0.0 --port 8098 --log-level "$(option log_level)"

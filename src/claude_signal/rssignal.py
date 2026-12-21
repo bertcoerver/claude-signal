@@ -35,8 +35,12 @@ class Rssignal:
         except (URLError, OSError, ValueError) as exc:
             raise SendFailed(f"{path}: {exc}") from exc
 
-    def send(self, to: str, message: str) -> None:
-        self._post("/api/send", {"to": to, "message": message})
+    def send(self, to: str, message: str, styled: bool = False) -> None:
+        """``styled``: rssignal turns **bold** and the like into Signal's text styles."""
+        body = {"to": to, "message": message}
+        if styled:
+            body["text_mode"] = "styled"
+        self._post("/api/send", body)
 
     def typing(self, to: str, stop: bool = False) -> None:
         self._post("/api/typing", {"to": to, "stop": stop}, timeout=15)

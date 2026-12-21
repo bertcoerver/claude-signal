@@ -3,19 +3,23 @@
 The request is the same every time apart from the messages, which keeps the
 prompt cache working:
 
-- the system prompt is fixed; the date and time go in front of each user turn
-  instead, since a system prompt that changed every minute would never be
-  read from the cache;
+- the system prompt and the tools are fixed for a given set of options; the
+  date and time go in front of each user turn instead, since a system prompt
+  that changed every minute would never be read from the cache;
 - top-level ``cache_control`` caches the conversation so far, so each new turn
   pays full price only for what is new;
 - ``effort`` from the options (``low`` is right for chat);
 - server-side fallbacks (``fallbacks: "default"``): a request one model
-  declines is answered by another inside the same call, rather than not at all.
+  declines is answered by another inside the same call, rather than not at all;
+- with ``web`` on, the web search and web fetch tools. They run on Anthropic's
+  side, so there is no tool loop here, only ``pause_turn``: a turn that searched
+  for long enough to pause is sent again, and carries on where it stopped.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field
 
 import anthropic
@@ -26,40 +30,65 @@ log = logging.getLogger(__name__)
 
 MAX_TOKENS = 16000
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+# How many times a paused turn is resumed before giving up on it.
+MAX_RESUMES = 5
+# Per answer: searches and fetched pages, and how much of a page is read.
+WEB_MAX_USES = 5
+FETCH_MAX_TOKENS = 20000
 
 SYSTEM = """\
 You are Claude, made by Anthropic. You are talking with someone through Signal, \
 in a group chat on their phone that holds just the two of you. Each of their \
 turns starts with a line in square brackets giving the local date and time and \
-their name; a bridge adds that line, they didn't type it.
+their name; a bridge adds that line, they didn't type it. They can send photos \
+too, which you see with their message.
 
 Write the way people write in a chat app: short, direct, conversational. A \
 sentence or a short paragraph is usually enough; go longer only when they ask \
-for detail or the question needs it. Use plain text: Signal shows Markdown \
-symbols as they are, so no headings, no asterisks for bold, no tables and no \
-code fences. For a list, put each item on its own line starting with "- ". \
-Answer in the language they write in.
+for detail or the question needs it. Answer in the language they write in.
+
+Signal shows a few text styles, written like this: **bold**, *italic*, \
+~~strikethrough~~, `monospace`, ||spoiler||. Use them sparingly. Anything else \
+shows exactly as typed, so no headings, no tables and no [text](link) links: \
+write a web address out in full. For a list, put each item on its own line \
+starting with "- ".
 
 Messages in this chat disappear after {idle} minutes, and after {idle} quiet \
 minutes the conversation starts over: you won't remember earlier \
-conversations, so don't promise to. You have no tools here: no web access, no \
-way to look anything up, set a reminder or write later. When something may \
-have changed since your training, say so rather than guess.\
+conversations, so don't promise to.
+
+{tools}\
+"""
+
+WITH_WEB = """\
+You can search the web and read web pages. Use them for anything recent or \
+likely to have changed (news, prices, opening hours, schedules, the weather), \
+for facts you aren't sure of, and to read a link they send; not for what you \
+already know well. Each search costs a little, so search only as much as the \
+question needs. Say briefly where an answer comes from, with the address when \
+they may want to look themselves. You can't set reminders or write later.\
+"""
+
+WITHOUT_WEB = """\
+You have no tools here: no web access, no way to look anything up, set a \
+reminder or write later. When something may have changed since your training, \
+say so rather than guess.\
 """
 
 
 @dataclass
 class Answer:
     text: str
-    # The whole content to keep in the conversation; empty if nothing should be.
-    content: list[dict]
+    # What to keep in the conversation: the content of each response, one
+    # assistant message each (a paused turn has several). Empty if nothing.
+    turns: list[list[dict]]
     model: str
-    usage: dict
+    # The usage of each response, with the model that gave it.
+    usages: list[tuple[str, dict]] = field(default_factory=list)
     stop_reason: str = ""
     # Set when every model declined: the category the API gave, if any.
     refused: str | None = None
     fell_back: bool = False
-    extra: dict = field(default_factory=dict)
 
 
 class ClaudeFailed(Exception):
@@ -68,12 +97,40 @@ class ClaudeFailed(Exception):
 
 def system_prompt(settings: Settings) -> str:
     idle = settings.idle_minutes
-    return SYSTEM.format(idle=int(idle) if idle == int(idle) else idle)
+    return SYSTEM.format(
+        idle=int(idle) if idle == int(idle) else idle,
+        tools=WITH_WEB if settings.web else WITHOUT_WEB,
+    )
 
 
-def request(settings: Settings, messages: list[dict]) -> dict:
+def tools(settings: Settings) -> list[dict]:
+    if not settings.web:
+        return []
+    search: dict = {"type": "web_search_20260318", "name": "web_search", "max_uses": WEB_MAX_USES}
+    # Local results: "the weather" means here. Supervisor gives the add-on Home
+    # Assistant's timezone.
+    zone = os.environ.get("TZ", "").strip()
+    if zone and "/" in zone:
+        search["user_location"] = {"type": "approximate", "timezone": zone}
+    fetch = {
+        "type": "web_fetch_20260318",
+        "name": "web_fetch",
+        "max_uses": WEB_MAX_USES,
+        "max_content_tokens": FETCH_MAX_TOKENS,
+    }
+    return [search, fetch]
+
+
+def setup(settings: Settings) -> str:
+    """What a conversation was started with. Another setup starts a new one:
+    a different model or tool list can't take the old history (its thinking
+    blocks belong to the request they came from)."""
+    return f"{settings.model}|web={int(settings.web)}"
+
+
+def request(settings: Settings, messages: list[dict], container: str | None = None) -> dict:
     """The arguments to ``client.beta.messages.create``."""
-    return {
+    req = {
         "model": settings.model,
         "max_tokens": MAX_TOKENS,
         "system": system_prompt(settings),
@@ -83,10 +140,16 @@ def request(settings: Settings, messages: list[dict]) -> dict:
         "betas": [FALLBACK_BETA],
         "fallbacks": "default",
     }
+    found = tools(settings)
+    if found:
+        req["tools"] = found
+    if container:
+        req["container"] = container
+    return req
 
 
 def keepable(content: list[dict]) -> list[dict]:
-    """What of an answer goes back in the next request.
+    """What of a response goes back in the next request.
 
     Everything, unchanged, except after a fallback that happened part-way: then
     the declined model's thinking and tool calls before the last ``fallback``
@@ -97,25 +160,42 @@ def keepable(content: list[dict]) -> list[dict]:
     return [b for i, b in enumerate(content) if i >= last or b.get("type") not in dropped]
 
 
-def answer_from(response) -> Answer:
-    content = [block.model_dump(mode="json", by_alias=True, exclude_none=True) for block in response.content]
-    usage = response.usage.model_dump(mode="json", exclude_none=True) if response.usage else {}
-    text = "\n\n".join(b["text"].strip() for b in content if b.get("type") == "text" and b.get("text", "").strip())
-    fell_back = any(b.get("type") == "fallback" for b in content) or any(
+def _content(response) -> list[dict]:
+    return [block.model_dump(mode="json", by_alias=True, exclude_none=True) for block in response.content]
+
+
+def _usage(response) -> dict:
+    return response.usage.model_dump(mode="json", exclude_none=True) if response.usage else {}
+
+
+def _text(contents: list[list[dict]]) -> str:
+    # Joined as they come: around a citation, one sentence is several blocks.
+    return "".join(b.get("text", "") for content in contents for b in content if b.get("type") == "text").strip()
+
+
+def _fell_back(content: list[dict], usage: dict) -> bool:
+    return any(b.get("type") == "fallback" for b in content) or any(
         (it or {}).get("type") == "fallback_message" for it in usage.get("iterations") or []
     )
+
+
+def answer_from(responses: list) -> Answer:
+    """One answer from the responses of one turn: the paused ones, then the last."""
+    contents = [_content(r) for r in responses]
+    usages = [(r.model, _usage(r)) for r in responses]
+    last = responses[-1]
     refused = None
-    if response.stop_reason == "refusal":
-        details = getattr(response, "stop_details", None)
+    if last.stop_reason == "refusal":
+        details = getattr(last, "stop_details", None)
         refused = (getattr(details, "category", None) or "") if details else ""
     return Answer(
-        text=text,
-        content=[] if refused is not None else keepable(content),
-        model=response.model,
-        usage=usage,
-        stop_reason=response.stop_reason or "",
+        text=_text(contents),
+        turns=[] if refused is not None else [keepable(c) for c in contents],
+        model=last.model,
+        usages=usages,
+        stop_reason=last.stop_reason or "",
         refused=refused,
-        fell_back=fell_back,
+        fell_back=any(_fell_back(c, u) for c, (_, u) in zip(contents, usages)),
     )
 
 
@@ -126,12 +206,25 @@ class Claude:
         self.client = client or anthropic.Anthropic(max_retries=3, timeout=300)
 
     def ask(self, messages: list[dict]) -> Answer:
+        responses = []
+        container = None
+        sent = list(messages)
         try:
-            response = self.client.beta.messages.create(**request(self.settings, messages))
+            while True:
+                response = self.client.beta.messages.create(**request(self.settings, sent, container))
+                responses.append(response)
+                if response.stop_reason != "pause_turn" or len(responses) > MAX_RESUMES:
+                    break
+                # Sent again with what it did so far; the API carries on from
+                # there. The container keeps the work of the web tools' filtering.
+                sent = sent + [{"role": "assistant", "content": _content(response)}]
+                container = getattr(response.container, "id", None) or container
         except anthropic.APIError as exc:
             log.warning("Claude: %s", exc)
             raise ClaudeFailed(reason(exc)) from exc
-        answer = answer_from(response)
+        answer = answer_from(responses)
+        if answer.stop_reason == "pause_turn":
+            raise ClaudeFailed("it was still searching after several tries, ask again")
         if answer.fell_back:
             log.info("Claude: declined, answered by %s instead", answer.model)
         return answer

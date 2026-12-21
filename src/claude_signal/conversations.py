@@ -25,9 +25,12 @@ import time
 
 
 class Conversations:
-    def __init__(self, path: str, idle_minutes: float = 20):
+    def __init__(self, path: str, idle_minutes: float = 20, setup: str = ""):
         self.path = path
         self.idle_seconds = idle_minutes * 60
+        # What conversations are started with (model, tools); one started with
+        # anything else is dropped rather than continued.
+        self.setup = setup
         self._lock = threading.Lock()
         self._all: dict[str, dict] = self._load()
 
@@ -52,10 +55,10 @@ class Conversations:
 
     def _current(self, key: str, now: float) -> dict:
         found = self._all.get(key)
-        if found and now - found.get("last", 0) > self.idle_seconds:
+        if found and (now - found.get("last", 0) > self.idle_seconds or found.get("setup", "") != self.setup):
             found = None
         if not found:
-            found = {"messages": [], "last": now}
+            found = {"messages": [], "last": now, "setup": self.setup}
             self._all[key] = found
         return found
 
@@ -79,13 +82,15 @@ class Conversations:
             self._save()
             return copy.deepcopy(msgs)
 
-    def add_answer(self, key: str, content: list[dict], now: float | None = None) -> None:
+    def add_answer(self, key: str, turns: list[list[dict]], now: float | None = None) -> None:
+        """Add Claude's answer: one assistant message per response it took
+        (a turn that paused while searching has several, and each is kept)."""
         now = time.time() if now is None else now
         with self._lock:
             conv = self._all.get(key)
             if not conv or not conv["messages"] or conv["messages"][-1]["role"] != "user":
                 return  # reset while Claude was answering
-            conv["messages"].append({"role": "assistant", "content": content})
+            conv["messages"].extend({"role": "assistant", "content": content} for content in turns if content)
             conv["last"] = now
             self._save()
 

@@ -35,6 +35,7 @@ options:
   model: claude-sonnet-5-5
   effort: low
   idle_minutes: 20
+  web: true
   log_level: info
 
 schema:
@@ -60,4 +61,7 @@ schema:
   # After this many quiet minutes the next message starts a new conversation.
   # Set it to the group's disappearing-messages timer.
   idle_minutes: int(1,1440)
+  # Let Claude search the web and read pages: for news, the weather, a link you
+  # send. A search costs $0.01 on top of the tokens; at most five per answer.
+  web: bool
   log_level: list(debug|info|warning|error)

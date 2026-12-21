@@ -6,9 +6,9 @@ as long as the messages stay on the screen: set the group's disappearing
 messages to 20 minutes, and after 20 quiet minutes the next message starts a new
 conversation.
 
-This add-on doesn't talk to Signal itself. The **rssignal** add-on (0.13.0 or
-later) does: it passes on every message of the group to this add-on, and sends
-the answers back.
+This add-on doesn't talk to Signal itself. The **rssignal** add-on does: it
+passes on every message of the group to this add-on, and sends the answers
+back. rssignal 0.13.0 is enough for text; photos and text styles need 0.14.0.
 
 ```
 you ──Signal──▶ rssignal ──every message in "Claude"──▶ Claude in Signal ──▶ Claude API
@@ -60,14 +60,23 @@ you ──Signal──▶ rssignal ──every message in "Claude"──▶ Clau
   message starts the new one: `/new what's a good name for a cat?`
 - **`/cost`** says what the answers cost today and this month. It's an
   estimate from the token counts at list prices; the Console has the real bill.
+- **Photos** you send go to Claude with your message, so you can ask what's in
+  one. Videos, voice notes and other files it can't see; it's told you sent
+  one.
+- Answers can use **bold**, *italic*, ~~strikethrough~~ and `monospace`, shown
+  as Signal's own styles.
+- With `web` on, Claude searches the web and reads pages when a question needs
+  it: news, the weather, opening hours, a link you paste. A search costs $0.01
+  besides the tokens, and an answer makes at most five; `/cost` counts them.
 - A long answer arrives as several messages, because rssignal sends at most
   2000 bytes per message.
 - If Claude can't answer (a rate limit, the spend limit, the API being down),
   the group gets a line saying so. Your question is kept: the next message you
   write gets an answer to both.
 
-Claude has no tools here: no web search, no reminders. It knows the date and
-time, and your Signal name, because each message is sent to it with them.
+Claude can't set reminders or write later: it only ever answers. It knows the
+date and time, and your Signal name, because each message is sent to it with
+them; with `web` on, searches use your timezone to find local results.
 
 ## Options
 
@@ -81,13 +90,15 @@ time, and your Signal name, because each message is sent to it with them.
 | `model` | `claude-sonnet-5-5` unless you want another. |
 | `effort` | How much Claude thinks before answering: `low` (quick and cheap, fine for chat) up to `max`. |
 | `idle_minutes` | Quiet minutes after which a conversation starts over. Match the group's disappearing-messages timer. |
+| `web` | Web search and web fetch. On by default; off, Claude says it can't look things up. Changing it (or `model`) starts every conversation over. |
 | `log_level` | `debug` also logs every request this add-on gets. |
 
 ## What is kept
 
 In the add-on's `/data`, so Home Assistant's backups include it:
 
-- `conversations.json`: the conversation of each group, until it goes quiet.
+- `conversations.json`: the conversation of each group, until it goes quiet,
+  photos included.
 - `usage.jsonl`: one line per answer with its token counts and estimated
   price, for `/cost`. Nothing of what was said.
 

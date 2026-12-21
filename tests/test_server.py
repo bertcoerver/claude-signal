@@ -73,6 +73,13 @@ def test_what_is_not_a_message_is_refused(served, body):
     assert bot.received == []
 
 
+def test_a_photo_without_text_is_a_message(served):
+    bot, url = served
+    body = {**MESSAGE, "text": "", "attachments": [{"content_type": "image/jpeg", "data": "/9j/2Q=="}]}
+    assert post(url, body) == 202
+    assert bot.received[0]["attachments"][0]["data"] == "/9j/2Q=="
+
+
 def test_health(served):
     _, url = served
     with urlopen(url + "/", timeout=5) as r:

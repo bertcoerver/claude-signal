@@ -4,7 +4,10 @@
     What rssignal posts for each message in a group it listens to::
 
         {"text": "...", "from": "+31600000000", "from_name": "...",
-         "to": "group:AbC…=", "group": "Claude", "timestamp": 1733222000000}
+         "to": "group:AbC…=", "group": "Claude", "timestamp": 1733222000000,
+         "attachments": [{"content_type": "image/jpeg", "data": "<base64>", ...}]}
+
+    ``attachments`` only when there are any; then ``text`` may be empty.
 
     With a ``token`` set, only with that as a bearer token. Answered with 202
     as soon as the message is queued: rssignal must not wait for Claude. A
@@ -26,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__
 from .bot import Bot
-from .claude import Claude
+from .claude import Claude, setup
 from .conversations import Conversations
 from .rssignal import Rssignal
 from .settings import Settings, allowed, from_env
@@ -82,8 +85,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(HTTPStatus.BAD_REQUEST, {"error": f"Not a message: {exc}"})
             return
         text, sender, to = (str(message.get(k) or "").strip() for k in ("text", "from", "to"))
-        if not text or not to:
-            self._json(HTTPStatus.BAD_REQUEST, {"error": "A message needs 'text' and 'to'."})
+        if not (text or message.get("attachments")) or not to:
+            self._json(HTTPStatus.BAD_REQUEST, {"error": "A message needs 'to', and 'text' or 'attachments'."})
             return
         if not allowed(self.settings, sender):
             log.warning("Ignored a message from %s: not in allowed_senders.", sender or "(nobody)")
@@ -103,7 +106,7 @@ def build(settings: Settings, claude=None, rssignal=None) -> Bot:
     return Bot(
         claude=claude or Claude(settings),
         rssignal=rssignal or Rssignal(settings.rssignal_url, settings.rssignal_token),
-        conversations=Conversations(os.path.join(settings.data_dir, "conversations.json"), settings.idle_minutes),
+        conversations=Conversations(os.path.join(settings.data_dir, "conversations.json"), settings.idle_minutes, setup(settings)),
         ledger=Ledger(os.path.join(settings.data_dir, "usage.jsonl")),
     )
 
@@ -133,8 +136,8 @@ def main(argv: list[str] | None = None) -> int:
         log.warning("No token set: anything on the network may post messages here.")
 
     server = make_server(build(settings), settings, args.host, args.port)
-    log.info("claude-signal %s on %s:%s, %s at effort %s, new conversation after %g idle minutes",
-             __version__, args.host, args.port, settings.model, settings.effort, settings.idle_minutes)
+    log.info("claude-signal %s on %s:%s, %s at effort %s, web %s, new conversation after %g idle minutes",
+             __version__, args.host, args.port, settings.model, settings.effort, "on" if settings.web else "off", settings.idle_minutes)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

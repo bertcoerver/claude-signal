@@ -50,6 +50,12 @@ def test_send_and_typing(rssignal):
     ]
 
 
+def test_a_styled_send_says_so(rssignal):
+    url, got, _ = rssignal
+    Rssignal(url).send("Claude", "**Hi**", styled=True)
+    assert got[0][2] == {"to": "Claude", "message": "**Hi**", "text_mode": "styled"}
+
+
 def test_a_refusal_is_an_error(rssignal):
     url, _, handler = rssignal
     handler.status = 400

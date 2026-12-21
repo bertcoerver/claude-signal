@@ -7,21 +7,21 @@ import httpx2 as httpx
 import pytest
 from anthropic.types.beta import BetaMessage
 
-from claude_signal.claude import Claude, ClaudeFailed, answer_from, keepable, reason, request, system_prompt
+from claude_signal.claude import Claude, ClaudeFailed, answer_from, keepable, reason, request, setup, system_prompt
 from claude_signal.settings import Settings
 
 
 def response(content, stop_reason="end_turn", **extra) -> BetaMessage:
+    extra.setdefault("usage", {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 3})
     return BetaMessage.model_validate({
         "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-5-5",
         "content": content, "stop_reason": stop_reason, "stop_sequence": None,
-        "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 3},
         **extra,
     })
 
 
 def test_the_request():
-    settings = Settings(effort="low", idle_minutes=20)
+    settings = Settings(effort="low", idle_minutes=20, web=False)
     msgs = [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]
     req = request(settings, msgs)
     assert req["model"] == "claude-sonnet-5-5"
@@ -30,6 +30,27 @@ def test_the_request():
     assert req["fallbacks"] == "default" and req["betas"] == ["server-side-fallback-2026-07-01"]
     assert req["messages"] is msgs
     assert "thinking" not in req and "temperature" not in req
+    assert "tools" not in req and "container" not in req
+
+
+def test_with_web_the_tools_are_there(monkeypatch):
+    monkeypatch.setenv("TZ", "Europe/Amsterdam")
+    search, fetch = request(Settings(web=True), [])["tools"]
+    assert search["type"] == "web_search_20260318" and search["max_uses"] == 5
+    assert search["user_location"] == {"type": "approximate", "timezone": "Europe/Amsterdam"}
+    assert fetch["type"] == "web_fetch_20260318" and fetch["max_content_tokens"] == 20000
+    assert "search the web" in system_prompt(Settings(web=True))
+    assert "no web access" in system_prompt(Settings(web=False))
+
+
+def test_without_a_named_timezone_search_has_no_location(monkeypatch):
+    monkeypatch.setenv("TZ", "UTC")
+    assert "user_location" not in request(Settings(web=True), [])["tools"][0]
+
+
+def test_the_setup_names_the_model_and_the_tools():
+    assert setup(Settings(web=True)) != setup(Settings(web=False))
+    assert setup(Settings(model="a")) != setup(Settings(model="b"))
 
 
 def test_the_system_prompt_is_the_same_every_time():
@@ -40,21 +61,21 @@ def test_the_system_prompt_is_the_same_every_time():
 
 
 def test_an_answer_keeps_its_whole_content():
-    got = answer_from(response([
+    got = answer_from([response([
         {"type": "thinking", "thinking": "", "signature": "abc"},
-        {"type": "text", "text": "Hello. "},
-        {"type": "text", "text": "Again."},
-    ]))
-    assert got.text == "Hello.\n\nAgain."
-    assert got.content[0] == {"type": "thinking", "thinking": "", "signature": "abc"}
-    assert got.usage["cache_read_input_tokens"] == 3
+        {"type": "text", "text": "It is sunny"},
+        {"type": "text", "text": " in Utrecht today."},
+    ])])
+    assert got.text == "It is sunny in Utrecht today."  # blocks split around a citation
+    assert got.turns[0][0] == {"type": "thinking", "thinking": "", "signature": "abc"}
+    assert got.usages == [("claude-sonnet-5-5", {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 3})]
     assert got.refused is None and not got.fell_back
 
 
 def test_a_refusal_keeps_nothing():
-    got = answer_from(response([], stop_reason="refusal", stop_details={"type": "refusal", "category": "cyber"}))
+    got = answer_from([response([], stop_reason="refusal", stop_details={"type": "refusal", "category": "cyber"})])
     assert got.refused == "cyber"
-    assert got.content == []
+    assert got.turns == []
 
 
 def test_a_fallback_part_way_drops_the_declined_thinking():
@@ -69,21 +90,24 @@ def test_a_fallback_part_way_drops_the_declined_thinking():
 
 
 class FakeMessages:
-    def __init__(self, result):
-        self.result = result
+    def __init__(self, *results):
+        self.results = list(results)
         self.kwargs = None
+        self.calls: list[dict] = []
 
     def create(self, **kwargs):
         self.kwargs = kwargs
-        if isinstance(self.result, Exception):
-            raise self.result
-        return self.result
+        self.calls.append(kwargs)
+        result = self.results.pop(0) if len(self.results) > 1 else self.results[0]
+        if isinstance(result, Exception):
+            raise result
+        return result
 
 
 class FakeClient:
-    def __init__(self, result):
+    def __init__(self, *results):
         self.beta = type("Beta", (), {})()
-        self.beta.messages = FakeMessages(result)
+        self.beta.messages = FakeMessages(*results)
 
 
 def test_ask_sends_the_request():
@@ -91,6 +115,37 @@ def test_ask_sends_the_request():
     got = Claude(Settings(), client=client).ask([{"role": "user", "content": "x"}])
     assert got.text == "Hi"
     assert client.beta.messages.kwargs["fallbacks"] == "default"
+
+
+SEARCHING = [
+    {"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {"query": "weather"}},
+]
+
+
+def test_a_paused_turn_is_resumed_and_all_of_it_kept():
+    paused = response(SEARCHING, stop_reason="pause_turn", container={"id": "cont_1", "expires_at": "2026-12-21T18:00:00Z"},
+                      usage={"input_tokens": 50, "output_tokens": 5, "server_tool_use": {"web_search_requests": 1, "web_fetch_requests": 0}})
+    final = response([{"type": "text", "text": "Sunny."}])
+    client = FakeClient(paused, final)
+    asked = [{"role": "user", "content": "weather?"}]
+    got = Claude(Settings(), client=client).ask(asked)
+
+    first, second = client.beta.messages.calls
+    assert "container" not in first and second["container"] == "cont_1"
+    assert second["messages"][:-1] == asked
+    assert second["messages"][-1] == {"role": "assistant", "content": SEARCHING}
+    assert asked == [{"role": "user", "content": "weather?"}]  # not changed in place
+    assert got.text == "Sunny."
+    assert got.turns == [SEARCHING, [{"type": "text", "text": "Sunny."}]]
+    assert [u["input_tokens"] for _, u in got.usages] == [50, 10]
+
+
+def test_a_turn_that_keeps_pausing_gives_up():
+    paused = response(SEARCHING, stop_reason="pause_turn")
+    client = FakeClient(paused)
+    with pytest.raises(ClaudeFailed, match="still searching"):
+        Claude(Settings(), client=client).ask([])
+    assert len(client.beta.messages.calls) == 6
 
 
 def _error(cls, status, message="nope"):

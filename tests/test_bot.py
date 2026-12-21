@@ -39,8 +39,9 @@ def parts(tmp_path):
     return bot, claude, rssignal, clock
 
 
-def user_texts(messages: list[dict]) -> list[str]:
-    return [b["text"] for m in messages if m["role"] == "user" for b in m["content"]]
+def written(messages: list[dict]) -> list[str]:
+    """What was written in the last user turn, without the time-and-name lines."""
+    return [b["text"] for b in messages[-1]["content"] if b["type"] == "text" and not b["text"].startswith("[")]
 
 
 def test_a_message_is_answered_in_its_group(parts):
@@ -49,15 +50,16 @@ def test_a_message_is_answered_in_its_group(parts):
     assert rssignal.sent == [(GROUP, "Hello!")]
     (asked,) = claude.asked
     assert asked[-1]["role"] == "user"
-    assert asked[-1]["content"][0]["text"].endswith("\nHi there")
+    assert written(asked) == ["Hi there"]
 
 
 def test_the_turn_starts_with_the_time_and_name(parts):
     bot, claude, _, clock = parts
     bot.handle(GROUP, [message("Hi")])
-    text = claude.asked[0][-1]["content"][0]["text"]
-    assert text.startswith(heading(clock.now, "Sam") + "\n")
-    assert "Sam]" in text.splitlines()[0]
+    first, rest = claude.asked[0][-1]["content"]
+    assert first == {"type": "text", "text": heading(clock.now, "Sam")}
+    assert first["text"].endswith(" · Sam]")
+    assert rest == {"type": "text", "text": "Hi"}
 
 
 def test_typing_shows_while_claude_thinks_and_stops_after(parts):
@@ -103,7 +105,7 @@ def test_messages_written_while_claude_answers_become_one_turn(parts):
     claude.hold.set()
     assert bot.wait(5)
     assert len(claude.asked) == 2
-    assert claude.asked[1][-1]["content"][0]["text"].endswith("\nTwo\n\nThree")
+    assert written(claude.asked[1]) == ["Two", "Three"]
     assert rssignal.texts() == ["Hello!", "Hello!"]
 
 
@@ -122,7 +124,7 @@ def test_new_with_text_starts_with_it(parts):
     bot.handle(GROUP, [message("First")])
     bot.handle(GROUP, [message("/NEW what is 2+2?")])
     assert len(claude.asked[1]) == 1
-    assert claude.asked[1][0]["content"][0]["text"].endswith("\nwhat is 2+2?")
+    assert written(claude.asked[1]) == ["what is 2+2?"]
     assert "New conversation." not in rssignal.texts()
 
 
@@ -130,8 +132,8 @@ def test_what_came_before_new_in_one_batch_is_answered_first(parts):
     bot, claude, _, _ = parts
     bot.handle(GROUP, [message("Old question"), message("/new"), message("New question")])
     assert len(claude.asked) == 2
-    assert user_texts(claude.asked[0])[0].endswith("Old question")
-    assert len(claude.asked[1]) == 1 and user_texts(claude.asked[1])[0].endswith("New question")
+    assert written(claude.asked[0]) == ["Old question"]
+    assert len(claude.asked[1]) == 1 and written(claude.asked[1]) == ["New question"]
 
 
 def test_cost_answers_without_asking_claude(parts):
@@ -145,7 +147,7 @@ def test_cost_answers_without_asking_claude(parts):
 def test_other_slash_words_go_to_claude(parts):
     bot, claude, _, _ = parts
     bot.handle(GROUP, [message("/weather tomorrow?")])
-    assert user_texts(claude.asked[0])[0].endswith("\n/weather tomorrow?")
+    assert written(claude.asked[0]) == ["/weather tomorrow?"]
 
 
 def test_an_api_error_is_said_and_the_question_kept(parts):
@@ -157,7 +159,7 @@ def test_an_api_error_is_said_and_the_question_kept(parts):
     bot.handle(GROUP, [message("Hello?")])
     second = claude.asked[1]
     assert len(second) == 1
-    assert [t.rsplit("\n", 1)[-1] for t in user_texts(second)] == ["Are you there?", "Hello?"]
+    assert written(second) == ["Are you there?", "Hello?"]
     assert rssignal.texts()[-1] == "Hello!"
 
 
@@ -170,7 +172,7 @@ def test_a_refusal_is_said_and_the_question_dropped(parts):
     bot.handle(GROUP, [message("Something else")])
     third = claude.asked[2]
     assert [m["role"] for m in third] == ["user", "assistant", "user"]
-    assert user_texts(third)[-1].endswith("Something else")
+    assert written(third) == ["Something else"]
 
 
 def test_a_long_answer_is_sent_in_pieces(parts):
@@ -226,3 +228,63 @@ def test_a_failing_thread_does_not_silence_the_group(parts):
 )
 def test_commands(text, expected):
     assert command(text) == expected
+
+
+# --- photos and styles ---------------------------------------------------------
+
+JPEG = "/9j/2Q=="
+
+
+def photo(**extra) -> dict:
+    return {"id": "p.jpg", "content_type": "image/jpeg", "filename": "", "caption": "", "data": JPEG, **extra}
+
+
+def test_a_photo_goes_to_claude_as_an_image(parts):
+    bot, claude, _, _ = parts
+    bot.handle(GROUP, [{**message(""), "attachments": [photo()]}, message("What is this?")])
+    _, image, text = claude.asked[0][-1]["content"]
+    assert image == {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": JPEG}}
+    assert text == {"type": "text", "text": "What is this?"}
+
+
+def test_what_claude_cannot_see_is_named(parts):
+    bot, claude, _, _ = parts
+    video = {"id": "v.mp4", "content_type": "video/mp4", "filename": "clip.mp4"}
+    huge = photo(data="A" * (8 * 1024 * 1024))
+    bot.handle(GROUP, [{**message("look"), "attachments": [video, huge]}])
+    texts = [b["text"] for b in claude.asked[0][-1]["content"][1:]]
+    assert texts == [
+        "[They sent something you can't see: clip.mp4.]",
+        "[They sent a photo too large for you to see (image/jpeg).]",
+        "look",
+    ]
+
+
+def test_new_with_a_photo_starts_with_the_photo(parts):
+    bot, claude, rssignal, _ = parts
+    bot.handle(GROUP, [message("First")])
+    bot.handle(GROUP, [{**message("/new"), "attachments": [photo()]}])
+    assert "New conversation." not in rssignal.texts()
+    assert len(claude.asked[1]) == 1
+    assert claude.asked[1][0]["content"][1]["type"] == "image"
+
+
+def test_claudes_answer_is_styled_and_the_bots_own_lines_are_not(parts):
+    bot, claude, rssignal, _ = parts
+    claude.answers = [answer("**Yes.**"), ClaudeFailed("rate limit, try again in a minute")]
+    bot.handle(GROUP, [message("Hi")])
+    bot.handle(GROUP, [message("/cost")])
+    bot.handle(GROUP, [message("Again")])
+    assert rssignal.styled == [True, False, False]
+
+
+def test_a_paused_answer_keeps_every_part(parts):
+    bot, claude, _, clock = parts
+    searching = [{"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {"query": "q"}}]
+    final = [{"type": "text", "text": "Found it."}]
+    claude.answers = [answer("Found it.", turns=[searching, final]), answer()]
+    bot.handle(GROUP, [message("Search")])
+    clock.now += 60
+    bot.handle(GROUP, [message("Thanks")])
+    assert [m["role"] for m in claude.asked[1]] == ["user", "assistant", "assistant", "user"]
+    assert claude.asked[1][1]["content"] == searching

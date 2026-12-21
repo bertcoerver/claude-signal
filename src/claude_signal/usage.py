@@ -15,7 +15,8 @@ import time
 from datetime import datetime
 
 # Dollars per million tokens: input, output, cache read. Writing to the cache
-# (5 minutes) costs 1.25 times input.
+# (5 minutes) costs 1.25 times input. A web search costs a cent besides; reading
+# a page costs only the tokens it adds.
 PRICES = {
     "claude-sonnet-5-5": (2.00, 10.00, 0.10),
     "claude-sonnet-5": (2.00, 10.00, 0.20),
@@ -26,6 +27,7 @@ PRICES = {
 }
 # For a model not in the list: the price of the default.
 FALLBACK_PRICE = PRICES["claude-sonnet-5-5"]
+PER_SEARCH = 0.01
 
 
 def price(model: str, usage: dict) -> float:
@@ -35,7 +37,7 @@ def price(model: str, usage: dict) -> float:
         + usage.get("cache_creation_input_tokens", 0) * inp * 1.25
         + usage.get("cache_read_input_tokens", 0) * read
         + usage.get("output_tokens", 0) * out
-    ) / 1_000_000
+    ) / 1_000_000 + usage.get("web_searches", 0) * PER_SEARCH
 
 
 class Ledger:
@@ -48,6 +50,8 @@ class Ledger:
             k: int(usage.get(k) or 0)
             for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
         }
+        tools = usage.get("server_tool_use") or {}
+        tokens["web_searches"] = int(tools.get("web_search_requests") or usage.get("web_searches") or 0)
         line = {"time": time.time() if when is None else when, "group": group, "model": model, **tokens, "cost": round(price(model, tokens), 6)}
         with self._lock:
             os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
@@ -72,12 +76,12 @@ class Ledger:
     def summary(self, now: float | None = None) -> str:
         """``/cost``'s answer: today and this month, in local time."""
         today = datetime.fromtimestamp(time.time() if now is None else now).astimezone()
-        day = month = (0, 0.0, 0, 0)
+        day = month = (0, 0.0, 0, 0, 0)
         for line in self.lines():
             when = datetime.fromtimestamp(line.get("time", 0)).astimezone()
             if (when.year, when.month) != (today.year, today.month):
                 continue
-            add = (1, line.get("cost", 0.0), _tokens_in(line), line.get("output_tokens", 0))
+            add = (1, line.get("cost", 0.0), _tokens_in(line), line.get("output_tokens", 0), line.get("web_searches", 0))
             month = tuple(a + b for a, b in zip(month, add))
             if when.day == today.day:
                 day = tuple(a + b for a, b in zip(day, add))
@@ -89,11 +93,14 @@ def _tokens_in(line: dict) -> int:
 
 
 def _say(total: tuple) -> str:
-    answers, cost, tokens_in, tokens_out = total
+    answers, cost, tokens_in, tokens_out, searches = total
     if not answers:
         return "nothing yet"
     noun = "answer" if answers == 1 else "answers"
-    return f"${cost:.2f}, {answers} {noun}, {_k(tokens_in)} tokens in, {_k(tokens_out)} out"
+    said = f"${cost:.2f}, {answers} {noun}, {_k(tokens_in)} tokens in, {_k(tokens_out)} out"
+    if searches:
+        said += f", {searches} web search" + ("" if searches == 1 else "es")
+    return said
 
 
 def _k(n: int) -> str:
