@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0
+
+- Choose the model and effort per group with /model and /effort
+
 ## 0.2.1
 
 - Accept messages with photos in them
