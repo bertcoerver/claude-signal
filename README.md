@@ -10,6 +10,10 @@ you ──Signal──▶ rssignal ──POST /message──▶ claude-signal �
     ◀─Signal── rssignal ◀── /api/send ─────┘
 ```
 
+A second group can be for studying flashcards: Claude asks the cards that are
+due, records the answers and keeps the schedule, with a study database as its
+tools.
+
 Setting it up under Home Assistant: [addon/DOCS.md](addon/DOCS.md).
 
 ## How it works
@@ -32,6 +36,15 @@ Setting it up under Home Assistant: [addon/DOCS.md](addon/DOCS.md).
   top-level `cache_control`, `effort` from the options, server-side refusal
   fallbacks (`fallbacks: "default"`), and with `web` on the web search and web
   fetch server tools; a turn that pauses while searching is resumed.
+- **`study.py`**: the study database (SQLite): the cards, loaded from deck
+  files (`raw/*.json`), their progress, every answer, and the rules for new
+  cards and rescheduling (SM-2), set per deck or group of decks, with a log of
+  every change and its reason. `claude-signal study` looks at one from a shell.
+- **`flashcards.py`**: the Flashcards group: its instructions, its tools
+  (due cards, show a card, record an answer, the rules, statistics), the deck
+  files loaded again when they change, and each card's picture or sound sent
+  after the question. `claude.py` runs the tools: each `tool_use` is answered
+  with its `tool_result` and the request sent again.
 - **`pieces.py`**: an answer over 2000 bytes, rssignal's limit, cut into several
   messages between paragraphs or sentences.
 - **`usage.py`**: tokens and an estimated price per answer in `usage.jsonl`, for
@@ -51,8 +64,9 @@ export CLAUDE_SIGNAL_DATA=./data
 .venv/bin/claude-signal serve --port 8098
 ```
 
-Also `CLAUDE_SIGNAL_MODEL`, `CLAUDE_SIGNAL_EFFORT`, `CLAUDE_SIGNAL_IDLE_MINUTES`
-and `CLAUDE_SIGNAL_WEB`; see `settings.py`.
+Also `CLAUDE_SIGNAL_MODEL`, `CLAUDE_SIGNAL_EFFORT`, `CLAUDE_SIGNAL_IDLE_MINUTES`,
+`CLAUDE_SIGNAL_WEB`, `CLAUDE_SIGNAL_FLASHCARDS_GROUP` and `CLAUDE_SIGNAL_FLASHCARDS_DIR`;
+see `settings.py`.
 
 ## Tests
 

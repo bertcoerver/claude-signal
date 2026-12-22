@@ -67,7 +67,7 @@ def test_an_answer_keeps_its_whole_content():
         {"type": "text", "text": " in Utrecht today."},
     ])])
     assert got.text == "It is sunny in Utrecht today."  # blocks split around a citation
-    assert got.turns[0][0] == {"type": "thinking", "thinking": "", "signature": "abc"}
+    assert got.messages[0]["content"][0] == {"type": "thinking", "thinking": "", "signature": "abc"}
     assert got.usages == [("claude-sonnet-5-5", {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 3})]
     assert got.refused is None and not got.fell_back
 
@@ -75,7 +75,7 @@ def test_an_answer_keeps_its_whole_content():
 def test_a_refusal_keeps_nothing():
     got = answer_from([response([], stop_reason="refusal", stop_details={"type": "refusal", "category": "cyber"})])
     assert got.refused == "cyber"
-    assert got.turns == []
+    assert got.messages == []
 
 
 def test_a_fallback_part_way_drops_the_declined_thinking():
@@ -136,7 +136,8 @@ def test_a_paused_turn_is_resumed_and_all_of_it_kept():
     assert second["messages"][-1] == {"role": "assistant", "content": SEARCHING}
     assert asked == [{"role": "user", "content": "weather?"}]  # not changed in place
     assert got.text == "Sunny."
-    assert got.turns == [SEARCHING, [{"type": "text", "text": "Sunny."}]]
+    assert got.messages == [{"role": "assistant", "content": SEARCHING},
+                            {"role": "assistant", "content": [{"type": "text", "text": "Sunny."}]}]
     assert [u["input_tokens"] for _, u in got.usages] == [50, 10]
 
 
@@ -205,3 +206,73 @@ def test_the_groups_settings_are_used():
     Claude(Settings(), client=client).ask([], Settings(model="claude-opus-5-5", effort="high"))
     assert client.beta.messages.kwargs["model"] == "claude-opus-5-5"
     assert client.beta.messages.kwargs["output_config"] == {"effort": "high"}
+
+
+# --- a group's own tools ----------------------------------------------------------
+
+
+class Box:
+    name = "box"
+    tools = [{"name": "add", "description": "Adds.", "input_schema": {"type": "object", "properties": {}}}]
+
+    def __init__(self, fail=False):
+        self.calls = []
+        self.fail = fail
+
+    def instructions(self):
+        return "You can add."
+
+    def run(self, name, given):
+        self.calls.append((name, given))
+        if self.fail:
+            raise RuntimeError("boom")
+        return str(sum(given.get("n", []))), False
+
+
+def call(n, id_="toolu_1"):
+    return {"type": "tool_use", "id": id_, "name": "add", "input": {"n": n}}
+
+
+def test_a_toolbox_is_in_the_request():
+    box = Box()
+    req = request(Settings(web=True), [], toolbox=box)
+    assert [t.get("name") for t in req["tools"]] == ["web_search", "web_fetch", "add"]
+    assert "You can add." in req["system"] and "search the web" in req["system"]
+    assert "no web access" not in system_prompt(Settings(web=False), box)
+    assert request(Settings(web=False), [], toolbox=box)["tools"] == box.tools
+    assert setup(Settings(), box) != setup(Settings())
+
+
+def test_tools_run_until_there_is_an_answer():
+    box = Box()
+    client = FakeClient(
+        response([call([1, 2])], stop_reason="tool_use"),
+        response([call([3], "toolu_2")], stop_reason="tool_use"),
+        response([{"type": "text", "text": "6 in all."}]),
+    )
+    asked = [{"role": "user", "content": "add"}]
+    got = Claude(Settings(), client=client).ask(asked, toolbox=box)
+
+    assert box.calls == [("add", {"n": [1, 2]}), ("add", {"n": [3]})]
+    assert got.text == "6 in all."
+    assert [m["role"] for m in got.messages] == ["assistant", "user", "assistant", "user", "assistant"]
+    assert got.messages[1]["content"] == [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "3"}]
+    third = client.beta.messages.calls[2]["messages"]
+    assert third[:1] == asked and third[1:] == got.messages[:4]
+    assert len(got.usages) == 3
+
+
+def test_a_failing_tool_is_an_error_result():
+    client = FakeClient(response([call([1])], stop_reason="tool_use"), response([{"type": "text", "text": "Sorry."}]))
+    got = Claude(Settings(), client=client).ask([], toolbox=Box(fail=True))
+    result = got.messages[1]["content"][0]
+    assert result["is_error"] and "boom" in result["content"]
+
+
+def test_too_many_rounds_still_answer_every_call():
+    client = FakeClient(response([call([1])], stop_reason="tool_use"))
+    got = Claude(Settings(), client=client).ask([], toolbox=Box())
+    assert len(client.beta.messages.calls) == 13  # the first and 12 more rounds
+    assert got.stop_reason == "tool_use"
+    last = got.messages[-1]
+    assert last["role"] == "user" and last["content"][0]["is_error"]

@@ -7,8 +7,8 @@ messages disappear after as long, and a chat on a phone gets nowhere near the
 context window in 20 minutes.
 
 Claude's answers are kept as the whole ``content`` the API returned (thinking
-blocks included), not only their text: the next request sends them back
-unchanged, which is what the API asks for.
+blocks and tool calls included, with the tool results), not only their text:
+the next request sends them back unchanged, which is what the API asks for.
 
 Everything is in one JSON file, rewritten whole after each change (to a new
 file that then replaces the old one, so a power cut leaves the old or the new
@@ -84,15 +84,16 @@ class Conversations:
             self._save()
             return copy.deepcopy(msgs)
 
-    def add_answer(self, key: str, turns: list[list[dict]], now: float | None = None) -> None:
-        """Add Claude's answer: one assistant message per response it took
-        (a turn that paused while searching has several, and each is kept)."""
+    def add_answer(self, key: str, messages: list[dict], now: float | None = None) -> None:
+        """Add Claude's answer: the messages it took, as :class:`.claude.Answer`
+        gives them (an assistant message per response, and the tool results
+        between them)."""
         now = time.time() if now is None else now
         with self._lock:
             conv = self._all.get(key)
             if not conv or not conv["messages"] or conv["messages"][-1]["role"] != "user":
                 return  # reset while Claude was answering
-            conv["messages"].extend({"role": "assistant", "content": content} for content in turns if content)
+            conv["messages"].extend(copy.deepcopy(m) for m in messages if m.get("content"))
             conv["last"] = now
             self._save()
 

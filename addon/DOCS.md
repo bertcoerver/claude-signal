@@ -92,6 +92,60 @@ Claude can't set reminders or write later: it only ever answers. It knows the
 date and time, and your Signal name, because each message is sent to it with
 them; with `web` on, searches use your timezone to find local results.
 
+## The Flashcards group
+
+A second group, where Claude studies your flashcards with you: it asks the
+cards that are due, judges your answers, and reschedules each card by how it
+went. The cards and their progress are in a database in this add-on's `/data`.
+
+Setting it up, once the Claude group works:
+
+1. **The cards.** Over Samba (the **Samba share** add-on), make a folder
+   `flashcards` in the `share` folder, and put in it:
+   ```
+   share/flashcards/decks/<deck>/raw/<deck name>.json    the cards
+   share/flashcards/content/…                           their pictures and sounds
+   ```
+   The decks folder is the one the flashcards scripts write (only the `raw`
+   folders are read); `content` holds the files the questions name, such as
+   `content/birds/birds-001.mp3/sound.mp3` for
+   `<SOUND="birds/birds-001.mp3/sound.mp3">`. Copy them again after adding
+   cards: the add-on loads any deck file that changed before it answers, and
+   the cards it has keep their progress.
+2. **The group.** Create a group named `Flashcards` as you did the Claude group,
+   set its disappearing messages to 20 minutes, and refresh the groups in
+   rssignal's panel.
+3. **rssignal's options:** a second entry under `listen`, to the same address:
+   ```yaml
+   listen:
+     - group: Claude
+       url: http://<this add-on's hostname>:8098/message
+     - group: Flashcards
+       url: http://<this add-on's hostname>:8098/message
+   ```
+   This add-on's `flashcards_group` option is `Flashcards` already; it names
+   the group to study in. Restart this add-on (its log says how many cards it
+   loaded), then rssignal.
+4. Write "hi" in the group.
+
+Nothing comes in by itself at first. Tell Claude what you want to study and
+how fast ("start with the bird names, three a day"), and it sets that up. It
+can change any of the rules, when you ask or when it sees a reason:
+
+- **New cards** come in each day, as many as you agreed per deck or group of
+  decks, and none while too many cards are still being learned (10 by
+  default), so a hard deck doesn't bury you.
+- **After an answer** a card comes back sooner or later by how it went, as in
+  SM-2: wrong in 15 minutes, hard a little later than last time, good later by
+  the card's ease, easy later still.
+- **A single card** can be moved, made new again, held back, or given a note
+  (what you confuse it with, a mnemonic) that Claude reads when it asks it.
+
+Every change to the rules is kept with its reason, so Claude can tell you
+later why something is set the way it is. A card's picture or sound is sent
+right after Claude's question. `/new`, `/cost`, `/model` and `/effort` work
+here too.
+
 ## Options
 
 | Option | What it does |
@@ -105,6 +159,7 @@ them; with `web` on, searches use your timezone to find local results.
 | `effort` | How much Claude thinks before answering: `low` (quick and cheap, fine for chat) up to `max`. |
 | `idle_minutes` | Quiet minutes after which a conversation starts over. Match the group's disappearing-messages timer. |
 | `web` | Web search and web fetch. On by default; off, Claude says it can't look things up. Changing it (or `model`) starts every conversation over. |
+| `flashcards_group` | The group where Claude studies your flashcards (see above). Empty: none. |
 | `log_level` | `debug` also logs every request this add-on gets. |
 
 ## What is kept
@@ -117,6 +172,10 @@ In the add-on's `/data`, so Home Assistant's backups include it:
   photos included.
 - `usage.jsonl`: one line per answer with its token counts and estimated
   price, for `/cost`. Nothing of what was said.
+- `study.db`: the flashcards, their progress, every answer you gave, and the
+  rules, with every change to them. From the add-on's files it can be read with
+  `claude-signal study --db study.db summary` on any computer with this
+  package.
 
 What you write in the group is sent to the Claude API to be answered; the
 Console's data and privacy settings say how Anthropic keeps it.

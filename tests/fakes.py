@@ -15,7 +15,7 @@ def answer(text: str = "Hello!", **kw) -> Answer:
     model = kw.pop("model", "claude-sonnet-5-5")
     return Answer(
         text=text,
-        turns=kw.pop("turns", [content] if content else []),
+        messages=kw.pop("messages", [{"role": "assistant", "content": content}] if content else []),
         model=model,
         usages=[(model, kw.pop("usage", {"input_tokens": 100, "output_tokens": 20}))],
         stop_reason=kw.pop("stop_reason", "end_turn"),
@@ -30,21 +30,25 @@ class FakeClaude:
         self.answers = list(answers) or [answer()]
         self.asked: list[list[dict]] = []
         self.settings_used: list = []
+        self.toolboxes: list = []
         # Model ids check_model() says the API knows.
         self.known = {"claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2"}
         # Set to hold ask() until released, to see what queues up meanwhile.
         self.hold: threading.Event | None = None
         self.started = threading.Event()
 
-    def ask(self, messages, settings=None):
+    def ask(self, messages, settings=None, toolbox=None):
         self.asked.append(messages)
         self.settings_used.append(settings)
+        self.toolboxes.append(toolbox)
         self.started.set()
         if self.hold is not None:
             assert self.hold.wait(5), "the test never released Claude"
         item = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
         if isinstance(item, Exception):
             raise item
+        if callable(item):  # plays Claude: calls the tools, then answers
+            return item(messages, settings, toolbox)
         return item
 
 
@@ -55,6 +59,7 @@ class FakeClaude:
 class FakeRssignal:
     def __init__(self, fail: bool = False):
         self.sent: list[tuple[str, str]] = []
+        self.attachments: list[tuple[str, list[str]]] = []
         self.styled: list[bool] = []
         self.typing_calls: list[tuple[str, bool]] = []
         self.fail = fail
@@ -63,10 +68,12 @@ class FakeRssignal:
         self.descriptions: list[tuple[str, str]] = []
         self._lock = threading.Lock()
 
-    def send(self, to, message, styled=False):
+    def send(self, to, message, styled=False, attachments=None):
         if self.fail:
             raise SendFailed("down")
         with self._lock:
+            if attachments:
+                self.attachments.append((to, attachments))
             self.sent.append((to, message))
             self.styled.append(styled)
 

@@ -100,3 +100,32 @@ def test_health(served):
     _, url = served
     with urlopen(url + "/", timeout=5) as r:
         assert json.load(r)["ok"] is True
+
+
+def test_build_sets_up_the_flashcards_group(tmp_path):
+    from claude_signal.server import build
+
+    from .fakes import FakeClaude, FakeRssignal
+
+    raw = tmp_path / "flashcards" / "decks" / "vocabulary" / "raw"
+    raw.mkdir(parents=True)
+    (raw / "vocabulary.x.json").write_text('[{"DECK": "vocabulary.x", "QUESTION": "q", "ANSWER": "a"}]')
+    settings = Settings(data_dir=str(tmp_path / "data"), flashcards_dir=str(tmp_path / "flashcards"))
+    bot = build(settings, claude=FakeClaude(), rssignal=FakeRssignal())
+    assert bot.flashcards.is_for("Flashcards")
+    assert bot.flashcards.study.decks() == ["vocabulary.x"]
+    assert (tmp_path / "data" / "study.db").exists()
+    assert build(Settings(data_dir=str(tmp_path / "d2"), flashcards_group=""), claude=FakeClaude(),
+                 rssignal=FakeRssignal()).flashcards is None
+
+
+def test_the_study_command(tmp_path, capsys):
+    from claude_signal.server import main
+
+    raw = tmp_path / "decks" / "vocabulary" / "raw"
+    raw.mkdir(parents=True)
+    (raw / "vocabulary.x.json").write_text('[{"DECK": "vocabulary.x", "QUESTION": "q", "ANSWER": "a"}]')
+    db = str(tmp_path / "study.db")
+    assert main(["study", "--db", db, "load", str(tmp_path / "decks")]) == 0
+    assert main(["study", "--db", db, "summary"]) == 0
+    assert "vocabulary.x" in capsys.readouterr().out

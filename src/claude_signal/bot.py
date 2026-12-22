@@ -21,6 +21,10 @@ These commands are the bot's own, at the start of a message:
     These commands.
 
 Anything else, a ``/word`` included, goes to Claude as written.
+
+The Flashcards group (the group named by the ``flashcards_group`` option) is
+answered the same way, but Claude studies with you there, with the study
+database as its tools (see :mod:`.flashcards`).
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ from datetime import datetime
 from .choices import MODELS, Choices, description, model_id, model_name
 from .claude import Answer, ClaudeFailed, setup
 from .conversations import Conversations
+from .flashcards import Flashcards
 from .pieces import pieces
 from .rssignal import SendFailed
 from .settings import EFFORTS, Settings
@@ -90,9 +95,9 @@ def attachments(given) -> list[dict]:
     return blocks
 
 
-def heading(when: float, name: str) -> str:
+def heading(when: float, name: str, status: str = "") -> str:
     stamp = datetime.fromtimestamp(when).astimezone().strftime("%A %d %B %Y, %H:%M")
-    return f"[{stamp} · {name}]" if name else f"[{stamp}]"
+    return "[" + " · ".join(part for part in (stamp, name, status) if part) + "]"
 
 
 # Groups where "typing…" last failed, so the log says so once, not every 10 s.
@@ -145,12 +150,14 @@ class Bot:
         ledger: Ledger,
         settings: Settings | None = None,
         choices: Choices | None = None,
+        flashcards: Flashcards | None = None,
         clock=time.time,
         typing_every: float = TYPING_EVERY,
     ):
         self.claude = claude
         self.settings = settings or Settings()
         self.choices = choices or Choices(None)
+        self.flashcards = flashcards
         # Descriptions tried in this run, so one that fails isn't tried again
         # with every message.
         self._described: dict[str, str] = {}
@@ -207,11 +214,12 @@ class Bot:
         """Answer what was written in one group since the last answer."""
         parts: list[dict] = []  # content blocks for Claude, in the order written
         name = ""
+        study = bool(self.flashcards) and any(self.flashcards.is_for(m.get("group")) for m in batch)
         for message in batch:
             name = name or str(message.get("from_name") or "")
             cmd, rest = command(str(message.get("text") or ""))
             if cmd and parts:
-                self.turn(to, parts, name)  # what came before the command first
+                self.turn(to, parts, name, study)  # what came before the command first
                 parts = []
             if cmd == "new":
                 self.conversations.reset(to)
@@ -235,7 +243,7 @@ class Bot:
             if rest:
                 parts.append({"type": "text", "text": rest})
         if parts:
-            self.turn(to, parts, name)
+            self.turn(to, parts, name, study)
         self.describe(to)
 
     # --- settings -----------------------------------------------------------
@@ -298,14 +306,21 @@ class Bot:
 
     # --- a turn -------------------------------------------------------------
 
-    def turn(self, to: str, parts: list[dict], name: str = "") -> None:
+    def turn(self, to: str, parts: list[dict], name: str = "", study: bool = False) -> None:
         now = self.clock()
         settings = self.current(to)
-        content = [{"type": "text", "text": heading(now, name)}, *parts]
-        messages = self.conversations.add_user(to, content, now, setup(settings))
+        toolbox, status = None, ""
+        if study and self.flashcards:
+            try:
+                status = self.flashcards.prepare()
+            except Exception:  # Claude can still answer, and say what its tools say
+                log.exception("preparing the flashcards")
+            toolbox = self.flashcards.toolbox()
+        content = [{"type": "text", "text": heading(now, name, status)}, *parts]
+        messages = self.conversations.add_user(to, content, now, setup(settings, toolbox))
         try:
             with Typing(self.rssignal, to, self.typing_every):
-                answer: Answer = self.claude.ask(messages, settings)
+                answer: Answer = self.claude.ask(messages, settings, toolbox)
         except ClaudeFailed as exc:
             # The question stays in the conversation: the next message is added
             # to it, and both get answered.
@@ -319,15 +334,24 @@ class Bot:
             why = f" ({answer.refused})" if answer.refused else ""
             self.say(to, f"Claude declined to answer that{why}. Try asking differently.")
             return
-        self.conversations.add_answer(to, answer.turns, self.clock())
+        self.conversations.add_answer(to, answer.messages, self.clock())
 
         text = answer.text
         if answer.stop_reason == "max_tokens":
             text += "\n\n(Cut off: the answer was too long.)"
+        elif answer.stop_reason == "tool_use":
+            text += "\n\n(Stopped: it took too many steps.)"
+        media = toolbox.media if toolbox else []
         if text:
             self.say(to, text, styled=True)
-        else:
+        elif not media:
             self.say(to, "(Claude answered with nothing.)")
+        for data, kind in media:
+            try:
+                self.rssignal.send(to, "", attachments=[data])
+            except SendFailed as exc:
+                log.error("sending a %s to %s: %s", kind, to, exc)
+                self.say(to, f"(The card's {kind} couldn't be sent.)")
 
     def say(self, to: str, text: str, styled: bool = False) -> None:
         """Send ``text``, in pieces if it's long. ``styled`` for Claude's own

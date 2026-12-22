@@ -12,8 +12,12 @@ prompt cache working:
 - server-side fallbacks (``fallbacks: "default"``): a request one model
   declines is answered by another inside the same call, rather than not at all;
 - with ``web`` on, the web search and web fetch tools. They run on Anthropic's
-  side, so there is no tool loop here, only ``pause_turn``: a turn that searched
-  for long enough to pause is sent again, and carries on where it stopped.
+  side, so all they need here is ``pause_turn``: a turn that searched for long
+  enough to pause is sent again, and carries on where it stopped;
+- in a group with tools of its own (a :class:`Toolbox`, as the Flashcards group
+  has), their instructions in the system prompt and their definitions with the
+  others. Those tools run here: each ``tool_use`` is answered with a
+  ``tool_result`` and the request sent again, until Claude has its answer.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass, field
+from typing import Protocol
 
 import anthropic
 
@@ -32,6 +37,8 @@ MAX_TOKENS = 16000
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 # How many times a paused turn is resumed before giving up on it.
 MAX_RESUMES = 5
+# How many rounds of tool calls one answer may take.
+MAX_TOOL_ROUNDS = 12
 # Per answer: searches and fetched pages, and how much of a page is read.
 WEB_MAX_USES = 5
 FETCH_MAX_TOKENS = 20000
@@ -76,12 +83,29 @@ say so rather than guess.\
 """
 
 
+class Toolbox(Protocol):
+    """Tools of a group's own, which run here."""
+
+    # Part of the conversation's setup: another toolbox starts a new one.
+    name: str
+    # Their definitions, as the API takes them.
+    tools: list[dict]
+
+    def instructions(self) -> str:
+        """What the system prompt says about them: fixed, for the cache."""
+
+    def run(self, name: str, given: dict) -> tuple[str, bool]:
+        """The result of one tool call, and whether it is an error."""
+
+
 @dataclass
 class Answer:
     text: str
-    # What to keep in the conversation: the content of each response, one
-    # assistant message each (a paused turn has several). Empty if nothing.
-    turns: list[list[dict]]
+    # What to keep in the conversation: the messages after the question, as
+    # the API takes them. The content of each response is an assistant message
+    # of its own (a paused turn has several), and tool results the user
+    # messages between them. Empty if nothing.
+    messages: list[dict]
     model: str
     # The usage of each response, with the model that gave it.
     usages: list[tuple[str, dict]] = field(default_factory=list)
@@ -95,17 +119,19 @@ class ClaudeFailed(Exception):
     """The API gave no answer. ``str()`` is a short reason to show in the chat."""
 
 
-def system_prompt(settings: Settings) -> str:
+def system_prompt(settings: Settings, toolbox: Toolbox | None = None) -> str:
     idle = settings.idle_minutes
-    return SYSTEM.format(
-        idle=int(idle) if idle == int(idle) else idle,
-        tools=WITH_WEB if settings.web else WITHOUT_WEB,
-    )
+    if toolbox is None:
+        about_tools = WITH_WEB if settings.web else WITHOUT_WEB
+    else:
+        about_tools = toolbox.instructions() + ("\n\n" + WITH_WEB if settings.web else "")
+    return SYSTEM.format(idle=int(idle) if idle == int(idle) else idle, tools=about_tools)
 
 
-def tools(settings: Settings) -> list[dict]:
+def tools(settings: Settings, toolbox: Toolbox | None = None) -> list[dict]:
+    own = list(toolbox.tools) if toolbox else []
     if not settings.web:
-        return []
+        return own
     search: dict = {"type": "web_search_20260318", "name": "web_search", "max_uses": WEB_MAX_USES}
     # Local results: "the weather" means here. Supervisor gives the add-on Home
     # Assistant's timezone.
@@ -118,29 +144,31 @@ def tools(settings: Settings) -> list[dict]:
         "max_uses": WEB_MAX_USES,
         "max_content_tokens": FETCH_MAX_TOKENS,
     }
-    return [search, fetch]
+    return [search, fetch, *own]
 
 
-def setup(settings: Settings) -> str:
+def setup(settings: Settings, toolbox: Toolbox | None = None) -> str:
     """What a conversation was started with. Another setup starts a new one:
     a different model or tool list can't take the old history (its thinking
     blocks belong to the request they came from)."""
-    return f"{settings.model}|web={int(settings.web)}"
+    own = f"|{toolbox.name}" if toolbox else ""
+    return f"{settings.model}|web={int(settings.web)}{own}"
 
 
-def request(settings: Settings, messages: list[dict], container: str | None = None) -> dict:
+def request(settings: Settings, messages: list[dict], container: str | None = None,
+            toolbox: Toolbox | None = None) -> dict:
     """The arguments to ``client.beta.messages.create``."""
     req = {
         "model": settings.model,
         "max_tokens": MAX_TOKENS,
-        "system": system_prompt(settings),
+        "system": system_prompt(settings, toolbox),
         "messages": messages,
         "cache_control": {"type": "ephemeral"},
         "output_config": {"effort": settings.effort},
         "betas": [FALLBACK_BETA],
         "fallbacks": "default",
     }
-    found = tools(settings)
+    found = tools(settings, toolbox)
     if found:
         req["tools"] = found
     if container:
@@ -179,8 +207,12 @@ def _fell_back(content: list[dict], usage: dict) -> bool:
     )
 
 
-def answer_from(responses: list) -> Answer:
-    """One answer from the responses of one turn: the paused ones, then the last."""
+def answer_from(responses: list, messages: list[dict] | None = None) -> Answer:
+    """One answer from the responses of one turn: the paused ones, then the last.
+
+    ``messages`` is what the turn added to the conversation; by default each
+    response as an assistant message.
+    """
     contents = [_content(r) for r in responses]
     usages = [(r.model, _usage(r)) for r in responses]
     last = responses[-1]
@@ -190,7 +222,10 @@ def answer_from(responses: list) -> Answer:
         refused = (getattr(details, "category", None) or "") if details else ""
     return Answer(
         text=_text(contents),
-        turns=[] if refused is not None else [keepable(c) for c in contents],
+        messages=[] if refused is not None else (
+            messages if messages is not None
+            else [{"role": "assistant", "content": keepable(c)} for c in contents if c]
+        ),
         model=last.model,
         usages=usages,
         stop_reason=last.stop_reason or "",
@@ -216,31 +251,69 @@ class Claude:
             return reason(exc)
         return ""
 
-    def ask(self, messages: list[dict], settings: Settings | None = None) -> Answer:
-        """Claude's answer to ``messages``; ``settings`` are the group's, if it chose any."""
+    def ask(self, messages: list[dict], settings: Settings | None = None, toolbox: Toolbox | None = None) -> Answer:
+        """Claude's answer to ``messages``; ``settings`` are the group's, if it
+        chose any, and ``toolbox`` the group's own tools, if it has any."""
         settings = settings or self.settings
         responses = []
+        added: list[dict] = []
         container = None
-        sent = list(messages)
+        resumes = rounds = 0
         try:
             while True:
-                response = self.client.beta.messages.create(**request(settings, sent, container))
+                response = self.client.beta.messages.create(
+                    **request(settings, [*messages, *added], container, toolbox))
                 responses.append(response)
-                if response.stop_reason != "pause_turn" or len(responses) > MAX_RESUMES:
+                content = keepable(_content(response))
+                container = getattr(getattr(response, "container", None), "id", None) or container
+                if response.stop_reason == "refusal":
                     break
-                # Sent again with what it did so far; the API carries on from
-                # there. The container keeps the work of the web tools' filtering.
-                sent = sent + [{"role": "assistant", "content": _content(response)}]
-                container = getattr(response.container, "id", None) or container
+                if content:
+                    added.append({"role": "assistant", "content": content})
+                if response.stop_reason == "pause_turn" and resumes < MAX_RESUMES:
+                    # Sent again with what it did so far; the API carries on from
+                    # there. The container keeps the work of the web tools' filtering.
+                    resumes += 1
+                    continue
+                calls = [b for b in content if b.get("type") == "tool_use"]
+                if response.stop_reason == "tool_use" and toolbox and calls and rounds < MAX_TOOL_ROUNDS:
+                    rounds += 1
+                    added.append({"role": "user", "content": [_run(toolbox, call) for call in calls]})
+                    continue
+                if calls:
+                    # Cut off, or too many rounds: the calls are answered all
+                    # the same, since a tool_use without its result would break
+                    # every later request of the conversation.
+                    added.append({"role": "user", "content": [
+                        _tool_result(call, "Not run: the answer stopped here.", True) for call in calls]})
+                break
         except anthropic.APIError as exc:
             log.warning("Claude: %s", exc)
             raise ClaudeFailed(reason(exc)) from exc
-        answer = answer_from(responses)
+        answer = answer_from(responses, added)
         if answer.stop_reason == "pause_turn":
             raise ClaudeFailed("it was still searching after several tries, ask again")
         if answer.fell_back:
             log.info("Claude: declined, answered by %s instead", answer.model)
         return answer
+
+
+def _tool_result(call: dict, text: str, error: bool = False) -> dict:
+    result = {"type": "tool_result", "tool_use_id": call["id"], "content": text}
+    if error:
+        result["is_error"] = True
+    return result
+
+
+def _run(toolbox: Toolbox, call: dict) -> dict:
+    """One tool call, run: its result, or what went wrong as an error result."""
+    try:
+        text, error = toolbox.run(call["name"], call.get("input") or {})
+    except Exception as exc:  # a broken tool must not take the answer down with it
+        log.exception("tool %s", call.get("name"))
+        text, error = f"The tool failed: {exc}", True
+    log.debug("tool %s(%s): %s", call.get("name"), call.get("input"), text[:200])
+    return _tool_result(call, text, error)
 
 
 def reason(exc: Exception) -> str:

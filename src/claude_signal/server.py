@@ -24,6 +24,7 @@ import hmac
 import json
 import logging
 import os
+import sys
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -32,8 +33,11 @@ from .bot import Bot
 from .choices import Choices
 from .claude import Claude, setup
 from .conversations import Conversations
+from .flashcards import Flashcards
 from .rssignal import Rssignal
 from .settings import Settings, allowed, from_env
+from .study import Study
+from .study import main as study_main
 from .usage import Ledger
 
 log = logging.getLogger("claude_signal")
@@ -111,6 +115,21 @@ def make_server(bot: Bot, settings: Settings, host: str = "0.0.0.0", port: int =
     return server_class((host, port), handler)
 
 
+def flashcards(settings: Settings) -> Flashcards | None:
+    """The Flashcards group's side, with its decks loaded; None if there is no such group."""
+    if not settings.flashcards_group:
+        return None
+    found = Flashcards(Study(os.path.join(settings.data_dir, "study.db")), settings.flashcards_dir,
+                       settings.flashcards_group)
+    if not found.decks.is_dir():
+        log.warning("Flashcards: no decks in %s yet; put them there (see the documentation).", found.decks)
+    try:
+        found.refresh()
+    except (OSError, ValueError) as exc:
+        log.warning("Flashcards: couldn't load the decks: %s", exc)
+    return found
+
+
 def build(settings: Settings, claude=None, rssignal=None) -> Bot:
     return Bot(
         claude=claude or Claude(settings),
@@ -119,17 +138,23 @@ def build(settings: Settings, claude=None, rssignal=None) -> Bot:
         ledger=Ledger(os.path.join(settings.data_dir, "usage.jsonl")),
         settings=settings,
         choices=Choices(os.path.join(settings.data_dir, "groups.json")),
+        flashcards=flashcards(settings),
     )
 
 
 def main(argv: list[str] | None = None) -> int:
+    given = list(sys.argv[1:] if argv is None else argv)
+    if given[:1] == ["study"]:  # its own arguments, all of them
+        study_main(given[1:])
+        return 0
     parser = argparse.ArgumentParser(prog="claude-signal", description="Talk with Claude in a Signal group, through rssignal.")
     sub = parser.add_subparsers(dest="cmd", required=True)
     serve = sub.add_parser("serve", help="Answer the messages rssignal posts.")
     serve.add_argument("--host", default="0.0.0.0")
     serve.add_argument("--port", type=int, default=DEFAULT_PORT)
     serve.add_argument("--log-level", default=os.environ.get("CLAUDE_SIGNAL_LOG_LEVEL", "info"))
-    args = parser.parse_args(argv)
+    sub.add_parser("study", help="Look at or change a study database (claude-signal study --help).", add_help=False)
+    args = parser.parse_args(given)
 
     logging.basicConfig(level=args.log_level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if args.log_level.lower() != "debug":
@@ -149,6 +174,8 @@ def main(argv: list[str] | None = None) -> int:
     server = make_server(build(settings), settings, args.host, args.port)
     log.info("claude-signal %s on %s:%s, %s at effort %s, web %s, new conversation after %g idle minutes",
              __version__, args.host, args.port, settings.model, settings.effort, "on" if settings.web else "off", settings.idle_minutes)
+    if settings.flashcards_group:
+        log.info("Studying flashcards in the group %r, from %s.", settings.flashcards_group, settings.flashcards_dir)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

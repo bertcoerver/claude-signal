@@ -35,6 +35,11 @@ class Settings:
     # Web search and web fetch. Searches cost extra ($10 per 1000).
     web: bool = True
     data_dir: str = "/data"
+    # The group where Claude studies flashcards with you (see flashcards.py),
+    # by name; empty for none. Its decks and their pictures and sounds are in
+    # flashcards_dir.
+    flashcards_group: str = "Flashcards"
+    flashcards_dir: str = "/share/flashcards"
 
 
 def _number(value: str) -> str:
@@ -61,6 +66,8 @@ def from_env(env: dict[str, str] | None = None) -> Settings:
         idle_minutes=float(get("IDLE_MINUTES") or 20),
         web=get("WEB", "true").lower() not in ("0", "false", "no", "off"),
         data_dir=get("DATA") or "/data",
+        flashcards_group=get("FLASHCARDS_GROUP", "Flashcards"),
+        flashcards_dir=get("FLASHCARDS_DIR") or "/share/flashcards",
     )
 
 

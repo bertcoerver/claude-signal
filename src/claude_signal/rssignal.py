@@ -1,4 +1,4 @@
-"""Talking back through rssignal: ``/api/send`` and ``/api/typing``."""
+"""Talking back through rssignal: ``/api/send``, ``/api/typing`` and ``/api/group``."""
 
 from __future__ import annotations
 
@@ -35,12 +35,15 @@ class Rssignal:
         except (URLError, OSError, ValueError) as exc:
             raise SendFailed(f"{path}: {exc}") from exc
 
-    def send(self, to: str, message: str, styled: bool = False) -> None:
-        """``styled``: rssignal turns **bold** and the like into Signal's text styles."""
-        body = {"to": to, "message": message}
+    def send(self, to: str, message: str, styled: bool = False, attachments: list[str] | None = None) -> None:
+        """``styled``: rssignal turns **bold** and the like into Signal's text
+        styles. ``attachments``: files as ``data:`` URIs (or base64)."""
+        body: dict = {"to": to, "message": message}
         if styled:
             body["text_mode"] = "styled"
-        self._post("/api/send", body)
+        if attachments:
+            body["attachments"] = attachments
+        self._post("/api/send", body, timeout=TIMEOUT * 2 if attachments else TIMEOUT)
 
     def describe(self, to: str, description: str) -> None:
         """Set the group's description (rssignal 0.14.2 or later)."""

@@ -47,12 +47,16 @@ def _user(text):
     return [{"type": "text", "text": text}]
 
 
+def _said(text):
+    return [{"role": "assistant", "content": _user(text)}]
+
+
 def test_a_conversation_goes_quiet_after_idle_minutes(tmp_path):
     convs = Conversations(str(tmp_path / "c.json"), idle_minutes=20)
     convs.add_user("g", _user("one"), now=0)
-    convs.add_answer("g", _user("answer"), now=10)
+    convs.add_answer("g", _said("answer"), now=10)
     assert len(convs.add_user("g", _user("two"), now=10 + 19 * 60)) == 3
-    convs.add_answer("g", _user("answer"), now=10 + 19 * 60)
+    convs.add_answer("g", _said("answer"), now=10 + 19 * 60)
     assert len(convs.add_user("g", _user("three"), now=10 + 19 * 60 + 21 * 60)) == 1
 
 
@@ -60,7 +64,7 @@ def test_a_reset_while_claude_answers_drops_the_answer(tmp_path):
     convs = Conversations(str(tmp_path / "c.json"))
     convs.add_user("g", _user("one"), now=0)
     convs.reset("g")
-    convs.add_answer("g", _user("late"), now=1)
+    convs.add_answer("g", _said("late"), now=1)
     assert convs.messages("g") == []
 
 
@@ -146,3 +150,10 @@ def test_searches_are_counted_and_priced(tmp_path):
 def test_the_web_can_be_turned_off():
     assert from_env({}).web is True
     assert from_env({"CLAUDE_SIGNAL_WEB": "false"}).web is False
+
+
+def test_the_flashcards_group_from_the_environment():
+    assert (from_env({}).flashcards_group, from_env({}).flashcards_dir) == ("Flashcards", "/share/flashcards")
+    s = from_env({"CLAUDE_SIGNAL_FLASHCARDS_GROUP": "Leren", "CLAUDE_SIGNAL_FLASHCARDS_DIR": "/media/cards"})
+    assert (s.flashcards_group, s.flashcards_dir) == ("Leren", "/media/cards")
+    assert from_env({"CLAUDE_SIGNAL_FLASHCARDS_GROUP": ""}).flashcards_group == ""

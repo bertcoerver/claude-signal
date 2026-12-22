@@ -26,6 +26,12 @@ startup: application
 # http://<this add-on's hostname>:8098/message over Home Assistant's internal
 # network, and nothing else needs to.
 
+map:
+  # -> /share in the container: /share/flashcards holds the Flashcards group's
+  #    decks and their pictures and sounds, put there over Samba. Only read:
+  #    the progress is kept in /data.
+  - share:ro
+
 options:
   api_key: ""
   rssignal_url: ""
@@ -36,6 +42,7 @@ options:
   effort: low
   idle_minutes: 20
   web: true
+  flashcards_group: Flashcards
   log_level: info
 
 schema:
@@ -64,4 +71,7 @@ schema:
   # Let Claude search the web and read pages: for news, the weather, a link you
   # send. A search costs $0.01 on top of the tokens; at most five per answer.
   web: bool
+  # The group where Claude studies your flashcards with you, from the decks in
+  # /share/flashcards. Empty: no such group.
+  flashcards_group: str?
   log_level: list(debug|info|warning|error)

@@ -282,7 +282,7 @@ def test_a_paused_answer_keeps_every_part(parts):
     bot, claude, _, clock = parts
     searching = [{"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {"query": "q"}}]
     final = [{"type": "text", "text": "Found it."}]
-    claude.answers = [answer("Found it.", turns=[searching, final]), answer()]
+    claude.answers = [answer("Found it.", messages=[{"role": "assistant", "content": searching}, {"role": "assistant", "content": final}]), answer()]
     bot.handle(GROUP, [message("Search")])
     clock.now += 60
     bot.handle(GROUP, [message("Thanks")])
