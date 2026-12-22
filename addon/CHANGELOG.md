@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0
+
+- Study flashcards with Claude in a second group
+
 ## 0.3.0
 
 - Choose the model and effort per group with /model and /effort
