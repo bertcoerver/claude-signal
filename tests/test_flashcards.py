@@ -164,8 +164,12 @@ def test_rules_and_changes(cards):
     assert rules["set_by"] == {"birds.sound_to_french": {"max_learning": 3, "new_per_day": 1}}
     overview = tool(box, "study_overview")
     assert overview["new_cards_a_day"] == {
-        "birds.sound_to_french": {"new_per_day": 1, "max_learning": 3, "decks": ["birds.sound_to_french"]}}
+        "birds.sound_to_french": {"new_per_day": 1, "max_learning": 3, "new_order": {"birds.sound_to_french": "file"},
+                                  "decks": ["birds.sound_to_french"]}}
     assert [c["reason"] for c in tool(box, "recent_changes")] == ["sounds are hard"]
+
+    tool(box, "set_rules", scope="birds", changes={"new_order": "random"}, reason="not alphabetically")
+    assert tool(box, "get_rules", scope="birds.photo_to_french")["follows"]["new_order"] == "random"
 
     text, error = box.run("set_rules", {"scope": "birdz", "changes": {"new_per_day": 1}, "reason": "x"})
     assert error and "birdz" in text

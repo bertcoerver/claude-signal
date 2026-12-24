@@ -34,7 +34,9 @@ and the defaults for what no scope sets. Every change is logged with its
 reason, so whoever changes them later (Claude, in the Flashcards group) can
 see why they are what they are.
 
-New cards: a card is new until it is introduced, which makes it due. Each day
+New cards: a card is new until it is introduced, which makes it due. They
+come in the order of their deck file, or at random with `new_order` random;
+cards added to a deck later (a new version) come after the ones it had. Each day
 `introduce_new` brings in up to `new_per_day` new cards for the scope that
 sets it, shared by the decks that follow that scope, but not while
 `max_learning` or more of their cards are still being learned (introduced and
@@ -60,6 +62,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import re
 import sqlite3
 import uuid
@@ -156,8 +159,8 @@ def _start_of_day(now: datetime, zone: tzinfo | None) -> datetime:
 
 # Rules ----------------------------------------------------------------------
 
-def _rule(default, explanation: str, low=None, high=None):
-    return field(default=default, metadata={"explanation": explanation, "low": low, "high": high})
+def _rule(default, explanation: str, low=None, high=None, choices: tuple[str, ...] = ()):
+    return field(default=default, metadata={"explanation": explanation, "low": low, "high": high, "choices": choices})
 
 
 @dataclass(frozen=True)
@@ -167,6 +170,9 @@ class Rules:
     new_per_day: int = _rule(0, "new cards a day, shared by the decks that follow the scope that sets it", 0, 1000)
     max_learning: int = _rule(
         10, "no new cards while this many of those decks' cards are still being learned (0: no limit)", 0, 10000)
+    new_order: str = _rule(
+        "file", "which new cards of a deck come first: file (in the order of the deck file) or random",
+        choices=("file", "random"))
     retry_minutes: float = _rule(15.0, "a wrong card comes back after this many minutes", 1, 60 * 24 * 30)
     start_ease: float = _rule(2.5, "the ease of a card when it is introduced", 1, 10)
     min_ease: float = _rule(1.3, "the lowest ease", 1, 10)
@@ -195,6 +201,12 @@ class Rules:
                 result[name] = None
                 continue
             spec = known[name]
+            choices = spec.metadata["choices"]
+            if choices:
+                if str(value).strip().lower() not in choices:
+                    raise ValueError(f"{name} is one of {', '.join(choices)}, not {value!r}")
+                result[name] = str(value).strip().lower()
+                continue
             try:
                 number = float(value)
             except (TypeError, ValueError):
@@ -396,8 +408,10 @@ class Loaded:
 class Study:
     """The study database in the SQLite file `path`, created when it doesn't exist."""
 
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, draw: random.Random | None = None):
         self.path = Path(path)
+        # Draws the new cards of a deck whose new_order is random.
+        self.draw = draw or random.Random()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._db() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
@@ -547,7 +561,8 @@ class Study:
         """Make the next `count` new cards of `scope` due now, beside the daily new cards.
 
         New cards come in the order of their version, then of their place in
-        the deck file, taking turns between the decks of the scope.
+        the deck file (or at random, see `Rules.new_order`), taking turns
+        between the decks of the scope.
         """
         if scope:
             self._check_scope(scope)
@@ -559,24 +574,33 @@ class Study:
                 self._log(db, now, f"introduce {scope}", {"cards": len(cards)}, reason)
         return cards
 
-    @staticmethod
-    def _introduce(db: sqlite3.Connection, decks: list[str], count: int, now: datetime,
+    def _introduce(self, db: sqlite3.Connection, decks: list[str], count: int, now: datetime,
                    settings: dict[str, dict]) -> list[Card]:
+        """The next `count` new cards of `decks`, made due: by version, then
+        taking turns between the decks, each deck's cards in its `new_order`."""
         if count <= 0 or not decks:
             return []
         marks = ", ".join("?" * len(decks))
-        ids = [
-            row["id"] for row in db.execute(
-                f"SELECT id FROM cards WHERE due IS NULL AND NOT suspended AND deck IN ({marks})"
-                " ORDER BY version, position, deck LIMIT ?",
-                (*decks, count),
-            )
-        ]
-        for card_id in ids:
-            deck = db.execute("SELECT deck FROM cards WHERE id = ?", (card_id,)).fetchone()["deck"]
+        rows = db.execute(
+            f"SELECT id, deck, version, position FROM cards WHERE due IS NULL AND NOT suspended"
+            f" AND deck IN ({marks})",
+            decks,
+        ).fetchall()
+        rules = {deck: _merged(settings, deck) for deck in decks}
+        turn: dict[str, int] = {}  # each card's place among the new cards of its deck
+        for deck in decks:
+            mine = [r for r in rows if r["deck"] == deck]
+            if rules[deck].new_order == "random":
+                mine.sort(key=lambda r: (r["version"], self.draw.random()))
+            else:
+                mine.sort(key=lambda r: (r["version"], r["position"]))
+            turn.update((r["id"], place) for place, r in enumerate(mine))
+        rows.sort(key=lambda r: (r["version"], turn[r["id"]], r["deck"]))
+        ids = [r["id"] for r in rows[:count]]
+        for row in rows[:count]:
             db.execute(
                 "UPDATE cards SET due = ?, introduced = ?, ease = ? WHERE id = ?",
-                (_iso(now), _iso(now), _merged(settings, deck).start_ease, card_id),
+                (_iso(now), _iso(now), rules[row["deck"]].start_ease, row["id"]),
             )
         return [Card.from_row(db.execute("SELECT * FROM cards WHERE id = ?", (i,)).fetchone()) for i in ids]
 

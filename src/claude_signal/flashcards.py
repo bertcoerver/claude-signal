@@ -155,8 +155,8 @@ TOOLS = [
             "scope": _SCOPE,
             "changes": {
                 "type": "object",
-                "description": 'The rules to change, e.g. {"new_per_day": 2, "max_learning": 5}.',
-                "additionalProperties": {"type": ["number", "null"]},
+                "description": 'The rules to change, e.g. {"new_per_day": 2, "max_learning": 5, "new_order": "random"}.',
+                "additionalProperties": {"type": ["number", "string", "null"]},
             },
             "reason": _REASON,
         },
@@ -358,7 +358,9 @@ class Toolbox:
             ],
             "new_cards_a_day": {
                 scope or '"" (all decks)': {"new_per_day": self.study.rules(scope).new_per_day,
-                                           "max_learning": self.study.rules(scope).max_learning, "decks": d}
+                                           "max_learning": self.study.rules(scope).max_learning,
+                                           "new_order": {deck: self.study.rules(deck).new_order for deck in d},
+                                           "decks": d}
                 for scope, d in self.study.plans().items()
             } or "none: no scope sets new_per_day, so no new cards come in by themselves",
         }

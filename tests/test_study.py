@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import doctest
 import json
+import random
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -320,3 +321,36 @@ def test_main(tmp_path, capsys):
     assert "2 added" in out
     assert "3 new cards a day for vocabulary: vocabulary.english_to_french" in out
     assert "new_per_day = 3" in out
+
+
+def test_new_cards_at_random(tmp_path):
+    db = Study(tmp_path / "study.db", draw=random.Random(7))
+    letters = [chr(c) for c in range(ord("a"), ord("a") + 20)]
+    db.load(cards(*letters, deck="topography.globe.countries") + cards("x", "y", deck="topography.globe.flags"), NOW)
+    db.set_rules("topography.globe.countries", {"new_order": "random"}, "not all the A's first")
+    assert db.rules("topography.globe.countries").new_order == "random"
+    assert db.rules("topography.globe.flags").new_order == "file"
+
+    first = db.introduce("topography", 6, NOW)
+    countries = terms(c for c in first if c.deck.endswith("countries"))
+    assert countries != sorted(countries) or countries[0] != "a"  # not the file's order
+    # The decks still take turns, and the flags come in their file's order.
+    assert [c.deck.rsplit(".", 1)[1] for c in first[:4]] == ["countries", "flags", "countries", "flags"]
+    assert terms(c for c in first if c.deck.endswith("flags")) == ["x", "y"]
+
+    rest = db.introduce("topography.globe.countries", 100, NOW)
+    assert sorted(countries + terms(rest)) == letters  # every card once
+
+
+def test_random_cards_still_come_by_version(tmp_path):
+    db = Study(tmp_path / "study.db", draw=random.Random(1))
+    db.load(cards("new", deck="d.x", version=2) + cards("a", "b", "c", deck="d.x"), NOW)
+    db.set_rules("d", {"new_order": "random"})
+    assert terms(db.introduce("d", 4, NOW))[-1] == "new"
+
+
+@pytest.mark.parametrize("value", ["shuffled", 1])
+def test_new_order_is_file_or_random(db, value):
+    db.load(cards("a"), NOW)
+    with pytest.raises(ValueError, match="file, random"):
+        db.set_rules("vocabulary", {"new_order": value})

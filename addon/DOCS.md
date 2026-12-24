@@ -134,7 +134,9 @@ can change any of the rules, when you ask or when it sees a reason:
 
 - **New cards** come in each day, as many as you agreed per deck or group of
   decks, and none while too many cards are still being learned (10 by
-  default), so a hard deck doesn't bury you.
+  default), so a hard deck doesn't bury you. They come in the order of the
+  deck file, or at random for a deck you ask that of ("draw the countries at
+  random").
 - **After an answer** a card comes back sooner or later by how it went, as in
   SM-2: wrong in 15 minutes, hard a little later than last time, good later by
   the card's ease, easy later still.
