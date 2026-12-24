@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- Draw a deck's new cards at random, if its rules say so
+
 ## 0.4.0
 
 - Study flashcards with Claude in a second group

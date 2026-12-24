@@ -8,7 +8,7 @@
 # both images are pushed, since Supervisor offers an update the moment it sees
 # a new version here.
 name: Claude in Signal
-version: "0.4.0"
+version: "0.4.1"
 slug: claude_signal
 image: ghcr.io/bertcoerver/{arch}-claude-signal
 description: Talk with Claude in a Signal group, through rssignal
